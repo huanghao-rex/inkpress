@@ -8,6 +8,7 @@ from pathlib import Path
 
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
+from inkpress.exporters.cover import ensure_cover_image
 
 
 def _typst_escape(value: str) -> str:
@@ -40,6 +41,15 @@ def export_pdf(book: AssembledBook) -> Path:
         if dest_assets.exists():
             shutil.rmtree(dest_assets)
         shutil.copytree(cfg.assets_dir, dest_assets)
+
+    # Optional full-bleed PDF front cover page (enabled via `pdf_cover: true`)
+    cover_image_rel = ""
+    if cfg.pdf_cover:
+        cover_src = ensure_cover_image(cfg, work_dir)
+        cover_dest = work_dir / f"cover_front{cover_src.suffix.lower() or '.png'}"
+        if cover_src.resolve() != cover_dest.resolve():
+            shutil.copy2(cover_src, cover_dest)
+        cover_image_rel = cover_dest.name
 
     manuscript_tmp = work_dir / "manuscript.md"
     manuscript_tmp.write_text(
@@ -82,6 +92,7 @@ def export_pdf(book: AssembledBook) -> Path:
   license: "{_typst_escape(cfg.license)}",
   paper: "{_typst_escape(cfg.paper)}",
   pad-even-pages: {"true" if cfg.pad_even_pages else "false"},
+  cover-image: "{_typst_escape(cover_image_rel)}",
 )
 
 {body_text}

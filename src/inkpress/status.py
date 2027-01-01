@@ -150,6 +150,36 @@ def inspect_book_status(
             )
         )
 
+    # 2b. Print Cover Wrap (progressive disclosure: only shown when wrap PDF exists)
+    wrap_path = cfg.build_dir / f"{cfg.slug}-{cfg.paper}-wrap.pdf"
+    if wrap_path.is_file():
+        wrap_meta_path = cfg.build_dir / "_cover_wrap" / "wrap-meta.json"
+        wrap_sha = ""
+        spine_desc = ""
+        if wrap_meta_path.is_file():
+            try:
+                wm = json.loads(wrap_meta_path.read_text(encoding="utf-8"))
+                wrap_sha = str(wm.get("manuscript_sha256", ""))
+                if wm.get("spine_mm") is not None:
+                    spine_desc = f"书脊 {wm['spine_mm']}mm · "
+            except Exception:
+                pass
+
+        ref_sha = wrap_sha or preflight_sha
+        if ref_sha:
+            wrap_fresh = _sha_matches(live_sha, ref_sha) and wrap_path.stat().st_mtime >= newest_chapter_mtime - 1.0
+        else:
+            wrap_fresh = wrap_path.stat().st_mtime >= newest_chapter_mtime
+        items.append(
+            ArtifactStatus(
+                name="cover-wrap",
+                state="IN-SYNC" if wrap_fresh else "STALE",
+                path=_rel_display(wrap_path, cfg.root),
+                detail=f"{spine_desc}{'已对齐最新手稿' if wrap_fresh else '落后于最新手稿，需重新生成通封'}",
+                recorded_sha256=ref_sha,
+            )
+        )
+
     # 3. EPUB
     epub_path = cfg.build_dir / f"{cfg.slug}.epub"
     if epub_path.is_file():

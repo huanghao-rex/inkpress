@@ -1,4 +1,4 @@
-"""Pre-build manuscript discipline, link, evidence, glossary, and structure checks."""
+"""Pre-build manuscript discipline, link, evidence, glossary, structure, and cover checks."""
 
 from __future__ import annotations
 
@@ -7,6 +7,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 import yaml
+from PIL import Image
 
 from inkpress.assembler import AssembledBook, CJK_CHAR_RE, WORD_RE
 from inkpress.checks import PreflightReport
@@ -183,7 +184,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
             if dm:
                 fid = dm.group(1).strip()
                 footnote_defs.setdefault(fid, []).append(loc)
-                # Scan the rest of the definition line for nested refs if any
                 rest = INLINE_CODE_RE.sub("", line[dm.end() :])
                 for rm in FOOTNOTE_REF_RE.finditer(rest):
                     footnote_refs.setdefault(rm.group(1).strip(), []).append(loc)
@@ -194,7 +194,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
 
         # 3. Empty chapter check (substantive content outside headings)
         substantive_text = HTML_COMMENT_RE.sub("", "\n".join(non_heading_parts))
-        # Also count any non-empty fenced code block content so code-only chapters aren't falsely flagged
         cjk_count = len(CJK_CHAR_RE.findall(substantive_text))
         latin_count = len(WORD_RE.findall(substantive_text))
         has_fenced_code = bool(FENCE_RE.search(ch.body))
@@ -230,6 +229,67 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
 
     if issues == 0:
         report.add("PASS", "STRUCT-OK", "出版结构体检通过（标题层级、章节正文与脚注引用完整）")
+
+
+def _check_cover(book: AssembledBook, report: PreflightReport) -> None:
+    """Validate custom cover image when configured in `book.yaml`."""
+    cfg = book.config
+    if not cfg.checks.cover or not cfg.cover:
+        # Progressive disclosure: silent skip when no custom cover is configured
+        return
+
+    cover_path = (cfg.root / cfg.cover).resolve()
+    if not cover_path.is_file():
+        report.add(
+            "ERROR",
+            "COVER-MISSING",
+            f"自定义封面文件不存在：`{cfg.cover}`",
+            "book.yaml",
+        )
+        return
+
+    try:
+        with Image.open(cover_path) as im:
+            im.load()
+            width, height = im.size
+    except Exception as exc:
+        report.add(
+            "ERROR",
+            "COVER-INVALID",
+            f"自定义封面图片无法解码（`{cfg.cover}`）：{exc}",
+            "book.yaml",
+        )
+        return
+
+    ratio = (width / height) if height else 0.0
+    issues = 0
+
+    if width < 1000 or height < 1500:
+        issues += 1
+        level = "ERROR" if cfg.checks.strict else "WARN"
+        report.add(
+            level,
+            "COVER-LOW-RES",
+            f"自定义封面分辨率偏低（{width}×{height}px，出版建议 ≥ 1000×1500px）",
+            cfg.cover,
+        )
+
+    if not (0.55 <= ratio <= 0.85):
+        issues += 1
+        report.add(
+            "WARN",
+            "COVER-ASPECT",
+            f"自定义封面宽高比异常（{ratio:.2f}，竖版书封建议在 0.55–0.85 之间，理想 2:3 ≈ 0.67）",
+            cfg.cover,
+        )
+
+    if issues == 0:
+        report.add(
+            "PASS",
+            "COVER-OK",
+            f"自定义封面体检通过（{width}×{height}px，宽高比 {ratio:.2f}）",
+            cfg.cover,
+        )
 
 
 def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
@@ -310,6 +370,8 @@ def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
 
     if cfg.structure:
         _check_structure(book, report)
+
+    _check_cover(book, report)
 
 
 def _check_evidence(book: AssembledBook, report: PreflightReport) -> None:

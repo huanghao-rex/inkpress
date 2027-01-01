@@ -11,6 +11,7 @@
   license: "",
   paper: "a5",
   pad-even-pages: true,
+  cover-image: "",
   body,
 ) = {
   let page-dims = if paper == "6x9" {
@@ -66,6 +67,19 @@
   // Real bold weight via Noto Serif CJK SC Bold (no faux-bold)
   show strong: set text(weight: "bold")
   show emph: set text(font: kai-fonts)
+
+  // Optional full-bleed PDF front cover page before the title page
+  if cover-image != "" {
+    page(
+      width: page-dims.width,
+      height: page-dims.height,
+      margin: 0pt,
+      header: none,
+      footer: none,
+    )[
+      #image(cover-image, width: 100%, height: 100%, fit: "cover")
+    ]
+  }
 
   // Title page (unnumbered)
   set page(

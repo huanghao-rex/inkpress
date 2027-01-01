@@ -8,6 +8,8 @@ from typing import Any
 
 import yaml
 
+VALID_COVER_STYLES = ("editorial", "swiss-grid", "bold-nonfiction")
+
 
 @dataclass
 class CheckConfig:
@@ -15,6 +17,7 @@ class CheckConfig:
     links: bool = True
     evidence: bool = True
     structure: bool = True
+    cover: bool = True
     epubcheck: bool = True
     pdf_fonts: bool = True
     strict: bool = False
@@ -37,6 +40,9 @@ class BookConfig:
     license: str = "CC BY-NC-SA 4.0"
     site_base_url: str = ""
     cover: str | None = None
+    cover_style: str = "editorial"  # "editorial" | "swiss-grid" | "bold-nonfiction"
+    cover_tagline: str = ""
+    pdf_cover: bool = False
     theme: str = "editorial-a5"
     paper: str = "a5"
     pad_even_pages: bool = True
@@ -91,12 +97,19 @@ def load_book_config(book_dir: Path) -> BookConfig:
     elif not isinstance(chapters, list):
         raise ValueError("book.yaml 中的 chapters 必须是文件路径列表")
 
+    cover_style = str(raw.get("cover_style", "editorial")).strip().lower() or "editorial"
+    if cover_style not in VALID_COVER_STYLES:
+        raise ValueError(
+            f"book.yaml 中的 cover_style 无效：{cover_style!r}，可选值：{', '.join(VALID_COVER_STYLES)}"
+        )
+
     checks_raw = raw.get("checks") or {}
     checks = CheckConfig(
         discipline=bool(checks_raw.get("discipline", True)),
         links=bool(checks_raw.get("links", True)),
         evidence=bool(checks_raw.get("evidence", True)),
         structure=bool(checks_raw.get("structure", True)),
+        cover=bool(checks_raw.get("cover", True)),
         epubcheck=bool(checks_raw.get("epubcheck", True)),
         pdf_fonts=bool(checks_raw.get("pdf_fonts", True)),
         strict=bool(checks_raw.get("strict", False)),
@@ -105,6 +118,9 @@ def load_book_config(book_dir: Path) -> BookConfig:
 
     targets = raw.get("targets") or ["pdf", "epub", "web"]
     slug = str(raw.get("slug") or book_dir.name).strip()
+
+    cover_val = raw.get("cover")
+    cover_str = str(cover_val).strip() if cover_val is not None and str(cover_val).strip() else None
 
     return BookConfig(
         root=book_dir,
@@ -120,7 +136,10 @@ def load_book_config(book_dir: Path) -> BookConfig:
         description=str(raw.get("description", "")).strip(),
         license=str(raw.get("license", "CC BY-NC-SA 4.0")).strip(),
         site_base_url=str(raw.get("site_base_url", "")).strip().rstrip("/"),
-        cover=raw.get("cover"),
+        cover=cover_str,
+        cover_style=cover_style,
+        cover_tagline=str(raw.get("cover_tagline", "")).strip(),
+        pdf_cover=bool(raw.get("pdf_cover", False)),
         theme=str(raw.get("theme", "editorial-a5")).strip(),
         paper=str(raw.get("paper", "a5")).strip().lower(),
         pad_even_pages=bool(raw.get("pad_even_pages", True)),

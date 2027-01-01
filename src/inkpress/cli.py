@@ -16,7 +16,8 @@ from inkpress.assembler import assemble_book
 from inkpress.checks import PreflightReport
 from inkpress.checks.postflight import check_epub_validity, check_pdf_preflight
 from inkpress.checks.preflight import run_preflight_checks
-from inkpress.config import load_book_config
+from inkpress.config import VALID_COVER_STYLES, load_book_config
+from inkpress.exporters.cover_wrap import export_cover_wrap
 from inkpress.exporters.epub_pandoc import export_epub
 from inkpress.exporters.pdf_typst import export_pdf
 from inkpress.exporters.web_export import export_web
@@ -59,6 +60,7 @@ checks:
   links: true
   evidence: true
   structure: true
+  cover: true
   epubcheck: true
   pdf_fonts: true
   strict: false
@@ -148,6 +150,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         cfg.theme = args.theme
     if args.paper:
         cfg.paper = args.paper.lower()
+    if args.cover_style:
+        cfg.cover_style = args.cover_style.lower()
     if args.targets:
         cfg.targets = [t.strip().lower() for t in args.targets.split(",") if t.strip()]
 
@@ -178,6 +182,11 @@ def cmd_build(args: argparse.Namespace) -> int:
             pdf_meta = check_pdf_preflight(pdf_path, report)
             if pdf_meta:
                 report.artifacts["pdf_pages"] = pdf_meta["pages"]
+
+    if "cover-wrap" in cfg.targets:
+        wrap_meta = export_cover_wrap(book)
+        report.artifacts["cover_wrap"] = str(wrap_meta["path"].relative_to(cfg.root))
+        report.artifacts["cover_wrap_spine_mm"] = wrap_meta["spine_mm"]
 
     if "epub" in cfg.targets:
         epub_path = export_epub(book)
@@ -216,6 +225,30 @@ def cmd_build(args: argparse.Namespace) -> int:
     print(f"体检报告：{md_path}")
     print(f"JSON报告：{json_path}")
     return 0 if report.passed else 1
+
+
+def cmd_cover_wrap(args: argparse.Namespace) -> int:
+    book_dir = Path(args.dir).resolve()
+    cfg = load_book_config(book_dir)
+    if args.cover_style:
+        cfg.cover_style = args.cover_style.lower()
+    book = assemble_book(cfg)
+
+    meta = export_cover_wrap(
+        book,
+        paper_gsm=args.paper_gsm,
+        bleed_mm=args.bleed_mm,
+        pages=args.pages,
+        back_blurb=args.back_blurb,
+    )
+    spine_note = "已排书脊竖字" if meta["spine_text_enabled"] else "书脊 < 6mm，已自动隐藏书脊文字"
+    print(f"印刷通封已生成：{meta['path']}")
+    print(
+        f"规格：{cfg.paper.upper()} · 内文 {meta['pages']} 页 ({args.paper_gsm}g) · "
+        f"书脊 {meta['spine_mm']:.2f}mm（{spine_note}）· "
+        f"展平总尺寸 {meta['total_width_mm']:.2f} × {meta['total_height_mm']:.2f}mm（含 {args.bleed_mm:.1f}mm 出血）"
+    )
+    return 0
 
 
 def _split_markdown_by_h1(raw_text: str) -> tuple[str, list[tuple[str, str]]]:
@@ -330,6 +363,7 @@ def cmd_import(args: argparse.Namespace) -> int:
             "links": True,
             "evidence": True,
             "structure": True,
+            "cover": True,
             "epubcheck": True,
             "pdf_fonts": True,
             "strict": False,
@@ -460,17 +494,36 @@ def main(argv: list[str] | None = None) -> int:
     p_doc = sub.add_parser("doctor", help="检查本机排版引擎、字体与校验器环境")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语与结构门禁")
+    p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语、结构与封面门禁")
     p_chk.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_chk.set_defaults(func=cmd_check)
 
-    p_bld = sub.add_parser("build", help="一键输出 PDF / EPUB 3 / Web / Audio 与出版前体检报告")
+    p_bld = sub.add_parser("build", help="一键输出 PDF / EPUB 3 / Web / Audio / Cover Wrap 与出版前体检报告")
     p_bld.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_bld.add_argument("--theme", help="覆盖装帧主题（如 editorial-a5, clean-sans）")
     p_bld.add_argument("--paper", help="覆盖纸型（a5, 6x9, b6）")
-    p_bld.add_argument("--targets", help="指定目标，逗号分隔（pdf,epub,web,audio）")
+    p_bld.add_argument(
+        "--cover-style",
+        choices=list(VALID_COVER_STYLES),
+        help="覆盖矢量封面风格（editorial, swiss-grid, bold-nonfiction）",
+    )
+    p_bld.add_argument("--targets", help="指定目标，逗号分隔（pdf,epub,web,audio,cover-wrap）")
     p_bld.add_argument("--allow-errors", action="store_true", help="前置门禁报错时仍继续构建用于预览")
     p_bld.set_defaults(func=cmd_build)
+
+    p_wrap = sub.add_parser("cover-wrap", help="生成带精确书脊与出血裁切/折痕线的印刷通封 PDF")
+    p_wrap.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_wrap.add_argument("--paper-gsm", type=int, default=80, help="内文纸张克重（70/80/100/120，默认 80）")
+    p_wrap.add_argument("--bleed-mm", type=float, default=3.0, help="四边出血毫米数（默认 3.0）")
+    p_wrap.add_argument("--pages", type=int, default=None, help="手动指定内文总页数（默认自动读取已编译 PDF 页数）")
+    p_wrap.add_argument("--back-blurb", default="", help="封底简介文案（默认回退至 book.yaml 的 description/subtitle）")
+    p_wrap.add_argument(
+        "--cover-style",
+        choices=list(VALID_COVER_STYLES),
+        default=None,
+        help="覆盖矢量封面风格（editorial, swiss-grid, bold-nonfiction）",
+    )
+    p_wrap.set_defaults(func=cmd_cover_wrap)
 
     p_sync = sub.add_parser("sync-site", help="将已构建的 huanghao 协议包同步至主站目录")
     p_sync.add_argument("dir", nargs="?", default=".", help="书稿目录")

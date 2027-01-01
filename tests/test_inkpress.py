@@ -459,3 +459,200 @@ def test_v03_status_command_alignment_and_stale_detection(tmp_path: Path, capsys
     assert states2["web:huanghao"] == "STALE"
     assert states2["site-sync"] == "STALE"
     assert states2["audio"] == "STALE"
+
+
+# === v0.4 Tests (Publication-Grade Cover System + Print Cover Wrap) ===
+
+
+def test_v04_vector_covers_all_three_styles_and_pillow_fallback(tmp_path: Path, monkeypatch) -> None:
+    from PIL import Image
+
+    from inkpress.exporters import cover as cover_mod
+
+    book_dir = tmp_path / "cover-styles"
+    cli_main(["init", str(book_dir), "--title", "先到现场", "--author", "黄昊"])
+    cfg = load_book_config(book_dir)
+    cfg.cover_tagline = "从单源 Markdown 到印刷级开源书的实战手册"
+
+    for style in ("editorial", "swiss-grid", "bold-nonfiction"):
+        cfg.cover_style = style
+        out_dir = tmp_path / f"out-{style}"
+        cover_path = cover_mod.ensure_cover_image(cfg, out_dir)
+        assert cover_path.is_file()
+        with Image.open(cover_path) as im:
+            w, h = im.size
+        assert w >= 1000 and h >= 1500
+        ratio = w / h
+        assert 0.64 <= ratio <= 0.70
+
+    # Graceful fallback to Pillow when typst binary is unavailable
+    monkeypatch.setattr(cover_mod.shutil, "which", lambda _name: None)
+    cfg.cover_style = "editorial"
+    fb_path = cover_mod.ensure_cover_image(cfg, tmp_path / "out-fallback")
+    assert fb_path.is_file()
+    with Image.open(fb_path) as im:
+        assert im.size == (1200, 1800)
+
+
+def test_v04_custom_cover_preflight_gates(tmp_path: Path) -> None:
+    from PIL import Image
+
+    book_dir = tmp_path / "cover-gate"
+    cli_main(["init", str(book_dir), "--title", "封面门禁测试", "--author", "测试作者"])
+
+    def _run_gate(cover_rel: str | None, strict: bool = False) -> PreflightReport:
+        cfg = load_book_config(book_dir)
+        cfg.cover = cover_rel
+        cfg.checks.strict = strict
+        book = assemble_book(cfg)
+        rep = PreflightReport(
+            book_title=cfg.title,
+            book_slug=cfg.slug,
+            manuscript_sha256=book.manuscript_sha256,
+            chapter_count=len(book.chapters),
+            total_cjk_chars=book.total_cjk_chars,
+            total_latin_words=book.total_latin_words,
+        )
+        run_preflight_checks(book, rep)
+        return rep
+
+    # 0. No custom cover -> silent skip
+    rep_none = _run_gate(None)
+    assert not any(i.code.startswith("COVER-") for i in rep_none.items)
+
+    # 1. Missing cover -> COVER-MISSING ERROR
+    rep_missing = _run_gate("assets/no-such-cover.png")
+    assert any(i.code == "COVER-MISSING" and i.level == "ERROR" for i in rep_missing.items)
+    assert not rep_missing.passed
+
+    # 2. Invalid/corrupted image -> COVER-INVALID ERROR
+    bad_img = book_dir / "assets" / "corrupt.png"
+    bad_img.write_bytes(b"not-a-valid-png-stream")
+    rep_bad = _run_gate("assets/corrupt.png")
+    assert any(i.code == "COVER-INVALID" and i.level == "ERROR" for i in rep_bad.items)
+    assert not rep_bad.passed
+
+    # 3. Low resolution (400x600) -> WARN normally, ERROR under strict
+    low_img = book_dir / "assets" / "low.png"
+    Image.new("RGB", (400, 600), color="#F6F2EA").save(low_img, format="PNG")
+    rep_low = _run_gate("assets/low.png", strict=False)
+    assert any(i.code == "COVER-LOW-RES" and i.level == "WARN" for i in rep_low.items)
+    assert rep_low.passed
+    rep_low_strict = _run_gate("assets/low.png", strict=True)
+    assert any(i.code == "COVER-LOW-RES" and i.level == "ERROR" for i in rep_low_strict.items)
+    assert not rep_low_strict.passed
+
+    # 4. Bad aspect ratio (1600x900 landscape) -> COVER-ASPECT WARN
+    wide_img = book_dir / "assets" / "wide.png"
+    Image.new("RGB", (1600, 1500), color="#181A1F").save(wide_img, format="PNG")
+    rep_wide = _run_gate("assets/wide.png")
+    assert any(i.code == "COVER-ASPECT" and i.level == "WARN" for i in rep_wide.items)
+
+    # 5. Publication-ready 1200x1800 -> COVER-OK PASS
+    ok_img = book_dir / "assets" / "good.png"
+    Image.new("RGB", (1200, 1800), color="#1E3A8A").save(ok_img, format="PNG")
+    rep_ok = _run_gate("assets/good.png")
+    assert any(i.code == "COVER-OK" and i.level == "PASS" for i in rep_ok.items)
+    assert rep_ok.passed
+
+
+def test_v04_pdf_cover_embedding_and_web_cover_thumbnail(tmp_path: Path) -> None:
+    from pypdf import PdfReader
+
+    book_dir = tmp_path / "cover-embed"
+    cli_main(["init", str(book_dir), "--title", "全端封面内嵌测试", "--author", "黄昊"])
+
+    book_yaml = book_dir / "book.yaml"
+    book_yaml.write_text(
+        book_yaml.read_text(encoding="utf-8") + "\ncover_style: \"swiss-grid\"\npdf_cover: true\n",
+        encoding="utf-8",
+    )
+
+    rc = cli_main(["build", str(book_dir), "--targets", "pdf,web"])
+    assert rc == 0
+
+    pdf_path = book_dir / "build" / "cover-embed-a5.pdf"
+    assert pdf_path.is_file()
+    reader = PdfReader(str(pdf_path))
+    assert len(reader.pages) % 2 == 0
+    assert (book_dir / "build" / "_typst" / "cover_front.png").is_file()
+
+    standalone_dir = book_dir / "build" / "web" / "standalone"
+    assert (standalone_dir / "assets" / "cover.png").is_file()
+    html_text = (standalone_dir / "index.html").read_text(encoding="utf-8")
+    assert 'class="book-head-cover"' in html_text
+    assert 'src="assets/cover.png"' in html_text
+    assert 'id="searchInput"' in html_text
+
+
+def test_v04_spine_calculation_cover_wrap_cli_and_status(tmp_path: Path, capsys) -> None:
+    from pypdf import PdfReader
+
+    from inkpress.exporters.cover_wrap import calculate_spine_mm, export_cover_wrap
+
+    # 1. Spine formula unit checks
+    assert calculate_spine_mm(200, 80) == 10.5
+    assert calculate_spine_mm(20, 80) == 3.0  # minimum clamp
+    assert calculate_spine_mm(100, 100) == 6.75
+    assert calculate_spine_mm(200, 80, caliper_mm=0.12, cover_board_mm=0.6) == 12.6
+
+    book_dir = tmp_path / "wrap-book"
+    cli_main(["init", str(book_dir), "--title", "印刷通封测试", "--author", "黄昊"])
+
+    # 2. Standalone CLI `inkpress cover-wrap` with manual --pages 200 (A5: 148x210, spine 10.5, bleed 3.0)
+    rc_wrap = cli_main([
+        "cover-wrap",
+        str(book_dir),
+        "--pages",
+        "200",
+        "--paper-gsm",
+        "80",
+        "--bleed-mm",
+        "3.0",
+        "--back-blurb",
+        "这是一段用于检验印刷通封封底排版的简介文案。",
+        "--cover-style",
+        "bold-nonfiction",
+    ])
+    assert rc_wrap == 0
+    wrap_pdf = book_dir / "build" / "wrap-book-a5-wrap.pdf"
+    assert wrap_pdf.is_file()
+
+    reader = PdfReader(str(wrap_pdf))
+    assert len(reader.pages) == 1
+    box = reader.pages[0].mediabox
+    width_mm = float(box.width) * 25.4 / 72.0
+    height_mm = float(box.height) * 25.4 / 72.0
+    # Expected: 2*3 + 148 + 10.5 + 148 = 312.5mm; 2*3 + 210 = 216.0mm
+    assert abs(width_mm - 312.5) < 0.6
+    assert abs(height_mm - 216.0) < 0.6
+
+    # 3. Thin book (< 6mm spine) disables spine vertical text
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    thin_meta = export_cover_wrap(book, pages=40, paper_gsm=80)
+    assert thin_meta["spine_mm"] == 3.0
+    assert thin_meta["spine_text_enabled"] is False
+
+    # 4. Integrated `inkpress build --targets pdf,cover-wrap` + `inkpress status`
+    rc_bld = cli_main(["build", str(book_dir), "--targets", "pdf,cover-wrap", "--cover-style", "editorial"])
+    assert rc_bld == 0
+    rep = json.loads((book_dir / "build" / "preflight-report.json").read_text(encoding="utf-8"))
+    assert rep["artifacts"]["cover_wrap"] == "build/wrap-book-a5-wrap.pdf"
+    assert rep["artifacts"]["cover_wrap_spine_mm"] >= 3.0
+
+    capsys.readouterr()
+    rc_stat = cli_main(["status", str(book_dir), "--json", "--fail-on-stale"])
+    assert rc_stat == 0
+    payload = json.loads(capsys.readouterr().out)
+    states = {item["name"]: item["state"] for item in payload["items"]}
+    assert states["cover-wrap"] == "IN-SYNC"
+
+    # Mutate chapter -> cover-wrap becomes STALE
+    ch = book_dir / "chapters" / "01-first-chapter.md"
+    ch.write_text(ch.read_text(encoding="utf-8") + "\n新增一行触发通封过期。\n", encoding="utf-8")
+    rc_stale = cli_main(["status", str(book_dir), "--json", "--fail-on-stale"])
+    assert rc_stale == 1
+    payload2 = json.loads(capsys.readouterr().out)
+    states2 = {item["name"]: item["state"] for item in payload2["items"]}
+    assert states2["cover-wrap"] == "STALE"

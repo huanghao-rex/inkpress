@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "inkpress"
-version = "0.3.0"
+version = "0.4.0"
 description = "墨印 Inkpress — Clean single-source Markdown to print-ready Chinese PDF (Typst), EPUB 3 (Pandoc + EPUBCheck), and static Web book publishing CLI with preflight quality gates."
 readme = "README.md"
 license = { text = "MIT" }

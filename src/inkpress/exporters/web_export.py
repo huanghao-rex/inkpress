@@ -12,6 +12,7 @@ from mdit_py_plugins.footnote import footnote_plugin
 
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
+from inkpress.exporters.cover import ensure_cover_image
 
 
 def export_web(book: AssembledBook) -> dict[str, Path]:
@@ -84,11 +85,21 @@ def _export_standalone_html(book: AssembledBook) -> Path:
 
     out_dir = cfg.build_dir / "web" / "standalone"
     out_dir.mkdir(parents=True, exist_ok=True)
+    dest_assets = out_dir / "assets"
     if cfg.assets_dir.is_dir():
-        dest_assets = out_dir / "assets"
         if dest_assets.exists():
             shutil.rmtree(dest_assets)
         shutil.copytree(cfg.assets_dir, dest_assets)
+    else:
+        dest_assets.mkdir(parents=True, exist_ok=True)
+
+    # Copy publication cover into standalone/assets/cover.<ext>
+    cover_src = ensure_cover_image(cfg, cfg.build_dir / "_cover")
+    cover_ext = cover_src.suffix.lower() or ".png"
+    cover_dest = dest_assets / f"cover{cover_ext}"
+    if cover_src.resolve() != cover_dest.resolve():
+        shutil.copy2(cover_src, cover_dest)
+    cover_rel = f"assets/{cover_dest.name}"
 
     md = MarkdownIt("gfm-like", {"html": False, "typographer": True, "linkify": False}).use(footnote_plugin)
 
@@ -102,6 +113,8 @@ def _export_standalone_html(book: AssembledBook) -> Path:
         sections.append(
             f'<section id="{ch.slug}" class="chapter" data-chapter-title="{html.escape(ch.title)}">{rendered}</section>'
         )
+
+    subtitle_html = f"<p class=\"book-head-sub\">{html.escape(cfg.subtitle)}</p>" if cfg.subtitle else ""
 
     page_html = f"""<!doctype html>
 <html lang="{html.escape(cfg.lang)}" data-mode="light" data-size="md">
@@ -286,9 +299,33 @@ nav a.active {{
   font-weight: 600;
 }}
 main {{ max-width: 740px; width: 100%; margin: 0 auto; padding: 48px 32px 96px; }}
-header.book-head {{ border-bottom: 1px solid var(--border); padding-bottom: 24px; margin-bottom: 40px; }}
-header.book-head h1 {{ font-size: 2rem; margin: 0 0 8px; border: none; padding: 0; }}
-header.book-head p {{ margin: 4px 0; color: var(--muted); text-indent: 0; }}
+header.book-head {{
+  display: flex;
+  align-items: flex-start;
+  gap: 28px;
+  border-bottom: 1px solid var(--border);
+  padding-bottom: 28px;
+  margin-bottom: 40px;
+}}
+.book-head-cover {{
+  flex: 0 0 132px;
+}}
+.book-head-cover img {{
+  display: block;
+  width: 132px;
+  aspect-ratio: 2 / 3;
+  object-fit: cover;
+  border-radius: 4px;
+  border: 1px solid var(--border);
+  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+}}
+.book-head-meta {{
+  flex: 1 1 auto;
+  min-width: 0;
+}}
+header.book-head h1 {{ font-size: 2rem; line-height: 1.28; margin: 0 0 10px; border: none; padding: 0; }}
+header.book-head p {{ margin: 5px 0; color: var(--muted); text-indent: 0; text-align: left; }}
+.book-head-byline {{ font-size: 0.9rem; margin-top: 12px; }}
 section.chapter {{ margin-bottom: 56px; scroll-margin-top: 24px; }}
 section.chapter h1 {{ font-size: 1.55rem; border-top: 2px solid var(--accent); padding-top: 14px; margin: 40px 0 18px; }}
 section.chapter h2 {{ font-size: 1.2rem; margin: 28px 0 12px; }}
@@ -310,6 +347,10 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
   .toc-panel {{ display: none; margin-top: 12px; max-height: 68vh; overflow-y: auto; }}
   aside.open .toc-panel {{ display: block; }}
   main {{ padding: 28px 20px 64px; }}
+  header.book-head {{ flex-direction: column; align-items: center; text-align: center; gap: 18px; }}
+  header.book-head p {{ text-align: center; }}
+  .book-head-cover {{ flex: 0 0 auto; }}
+  .book-head-cover img {{ width: 112px; }}
 }}
   </style>
 </head>
@@ -345,9 +386,14 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
   </aside>
   <main>
     <header class="book-head">
-      <h1>{html.escape(cfg.title)}</h1>
-      <p>{html.escape(cfg.subtitle)}</p>
-      <p>{html.escape(cfg.author)} 著 · {html.escape(cfg.version)} {html.escape(cfg.date)}</p>
+      <div class="book-head-cover">
+        <img src="{html.escape(cover_rel)}" alt="{html.escape(cfg.title)} 封面" loading="eager">
+      </div>
+      <div class="book-head-meta">
+        <h1>{html.escape(cfg.title)}</h1>
+        {subtitle_html}
+        <p class="book-head-byline">{html.escape(cfg.author)} 著 · {html.escape(cfg.version)} {html.escape(cfg.date)}</p>
+      </div>
     </header>
     {''.join(sections)}
     <footer>由 Inkpress（墨印）单源构建 · 许可协议：{html.escape(cfg.license)} · 源稿指纹：{book.manuscript_sha256[:12]}</footer>

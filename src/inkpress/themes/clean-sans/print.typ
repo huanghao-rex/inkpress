@@ -10,6 +10,7 @@
   license: "",
   paper: "a5",
   pad-even-pages: true,
+  cover-image: "",
   body,
 ) = {
   let page-dims = if paper == "6x9" {
@@ -38,6 +39,19 @@
     cjk-latin-spacing: auto,
   )
   set par(first-line-indent: 0pt, justify: true, leading: 0.78em, spacing: 0.95em)
+
+  // Optional full-bleed PDF front cover page before the title page
+  if cover-image != "" {
+    page(
+      width: page-dims.width,
+      height: page-dims.height,
+      margin: 0pt,
+      header: none,
+      footer: none,
+    )[
+      #image(cover-image, width: 100%, height: 100%, fit: "cover")
+    ]
+  }
 
   set page(
     width: page-dims.width,
