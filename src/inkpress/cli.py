@@ -6,7 +6,6 @@ import argparse
 import json
 import re
 import shutil
-import subprocess
 import sys
 from pathlib import Path
 
@@ -22,6 +21,7 @@ from inkpress.exporters.epub_pandoc import export_epub
 from inkpress.exporters.pdf_typst import export_pdf
 from inkpress.exporters.web_export import export_web
 from inkpress.plugins import BUILTIN_PLUGINS, RESERVED_PLUGINS
+from inkpress.status import inspect_book_status, render_status_table
 from inkpress.sync import sync_huanghao_site
 
 
@@ -58,6 +58,7 @@ checks:
   discipline: true
   links: true
   evidence: true
+  structure: true
   epubcheck: true
   pdf_fonts: true
   strict: false
@@ -103,6 +104,7 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
         ("pandoc", "EPUB 3 与 Markdown 转换引擎", "brew install pandoc"),
         ("epubcheck", "官方 W3C EPUB 校验器（推荐）", "brew install epubcheck"),
         ("npx", "本地免 Java EPUBCheck 备选", "brew install node"),
+        ("ffmpeg", "有声书 .m4b 封装引擎（可选）", "brew install ffmpeg"),
     ]
     missing_required = False
     for bin_name, desc, install_hint in checks:
@@ -262,8 +264,6 @@ def _split_markdown_by_h1(raw_text: str) -> tuple[str, list[tuple[str, str]]]:
         body = raw_text.strip()
         return fm_title, [(fm_title or "正文", body)] if body else []
 
-    # If the very first H1 only contains short book-level metadata/subtitle before the real chapters,
-    # treat it as the book title when there are multiple H1 sections.
     book_title = fm_title
     if len(sections) >= 2:
         first_heading, first_lines = sections[0]
@@ -302,7 +302,6 @@ def cmd_import(args: argparse.Namespace) -> int:
     (target / "assets").mkdir(parents=True, exist_ok=True)
     chapters_dir.mkdir(parents=True, exist_ok=True)
 
-    # Clear existing chapter files when --force is used
     if args.force:
         for old in chapters_dir.glob("*.md"):
             old.unlink()
@@ -330,6 +329,7 @@ def cmd_import(args: argparse.Namespace) -> int:
             "discipline": True,
             "links": True,
             "evidence": True,
+            "structure": True,
             "epubcheck": True,
             "pdf_fonts": True,
             "strict": False,
@@ -419,6 +419,18 @@ def cmd_import_manifest(args: argparse.Namespace) -> int:
     return 0
 
 
+def cmd_status(args: argparse.Namespace) -> int:
+    site_root = Path(args.site_root) if args.site_root else None
+    report = inspect_book_status(Path(args.dir), site_root=site_root)
+    if args.json:
+        print(json.dumps(report.to_dict(), ensure_ascii=False, indent=2))
+    else:
+        print(render_status_table(report))
+    if args.fail_on_stale and report.has_stale:
+        return 1
+    return 0
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
         prog="inkpress",
@@ -448,7 +460,7 @@ def main(argv: list[str] | None = None) -> int:
     p_doc = sub.add_parser("doctor", help="检查本机排版引擎、字体与校验器环境")
     p_doc.set_defaults(func=cmd_doctor)
 
-    p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接与证据门禁")
+    p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语与结构门禁")
     p_chk.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_chk.set_defaults(func=cmd_check)
 
@@ -474,6 +486,13 @@ def main(argv: list[str] | None = None) -> int:
     p_iman.add_argument("--only-published", action="store_true", default=True, help="仅导入 status=published 的公开书（默认开启）")
     p_iman.add_argument("--force", action="store_true", help="覆盖已有书稿目录")
     p_iman.set_defaults(func=cmd_import_manifest)
+
+    p_stat = sub.add_parser("status", help="核对当前书稿与多端构建产物的 SHA-256 指纹对齐状态")
+    p_stat.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_stat.add_argument("--site-root", default="", help="可选：额外核对主站目录中的同步文件")
+    p_stat.add_argument("--json", action="store_true", help="以 JSON 格式输出状态明细")
+    p_stat.add_argument("--fail-on-stale", action="store_true", help="存在过期产物（STALE）时返回退出码 1")
+    p_stat.set_defaults(func=cmd_status)
 
     args = parser.parse_args(argv)
     return int(args.func(args))

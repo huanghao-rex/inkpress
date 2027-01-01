@@ -1,18 +1,19 @@
 # Inkpress · 墨印
 
-> **Single-source Markdown → Print-ready Chinese PDF (Typst) + EPUB 3 (Pandoc + EPUBCheck) + Static Web Book + Preflight Quality Gate.**  
+> **Single-source Markdown → Print-ready Chinese PDF (Typst) + EPUB 3 (Pandoc + EPUBCheck) + Static Web Book + Audiobook (.m4b) + Preflight Quality Gate.**  
 > 从干净的 Markdown 书稿仓库出发，一条命令输出多端出版成品与出版前体检报告。
 
 [![License: MIT](https://img.shields.io/badge/License-MIT-green.svg)](LICENSE)
 
 ## 为什么做 Inkpress（墨印）？
 
-写一本严肃非虚构书或开源书时，最消耗精力的往往不是写作，而是把同一份 Markdown 变成三套体面的成品：
+写一本严肃非虚构书或开源书时，最消耗精力的往往不是写作，而是把同一份 Markdown 变成多套体面的成品：
 
 1. **印刷级 PDF**：中文字体真实多字重（告别发糊伪粗体）、A5 / 6×9 / B6 纸型、奇偶镜像装订边距、跑动页眉、精确目录页码、字体完整嵌入。
 2. **标准 EPUB 3**：干净语义、深浅色自适应、通过 **EPUBCheck 0 Error** 校验，直接可进 Apple Books / Kindle / 微信读书。
-3. **静态网页书**：既支持直连个人站（如 `huanghao.ink` 的 `content/library/<slug>.md` + `manifest.json` 协议），也支持生成零外部依赖的单页静态阅读器（纸白 / 护眼 / 夜间模式）。
-4. **出版前门禁（Preflight Gate）**：自动拦截未决占位符（`[TBD]` / `[待核实]`）、提示过冲词、核查本地图片与相对链接、核查 `evidence/` 源卡引文一致性、校验 PDF 字体嵌入与 EPUBCheck 合规性，并输出 `build/preflight-report.md`。
+3. **静态网页书（v0.3 内置专业全文搜索）**：既支持直连个人站（如 `huanghao.ink` 的 `content/library/<slug>.md` + `manifest.json` 协议），也支持生成零外部依赖的单页静态阅读器（纸白 / 护眼 / 夜间模式 + 快捷键 `/` 全文搜索与按章分组高亮）。
+4. **出版前门禁（Preflight Gate）**：自动拦截未决占位符（`[TBD]` / `[待核实]`）、提示过冲词、核查本地图片与相对链接、核查 `evidence/` 源卡引文一致性、校验全书术语一致性（`checks/glossary.yaml`）与出版结构（标题跳级 / 空章节 / 孤立脚注），并输出 `build/preflight-report.md`。
+5. **出版级有声书封装（v0.3）**：支持 `checks/pronunciation.yaml` 口播发音映射、按章 SHA-256 断点续跑，以及 `ffmpeg` 单文件 `.m4b` 响度归一化与毫秒级章节书签封装。
 
 **依赖极轻**：无需 4GB+ 的 TeXLive，无需 300MB+ 的 Headless Chromium。只要 `typst` + `pandoc` + 开源中文字体（思源宋体 / 霞鹜文楷），冷启动不到 0.2 秒，整本书秒级编译。
 
@@ -27,6 +28,8 @@ brew install typst pandoc
 brew install --cask font-noto-serif-cjk-sc font-lxgw-wenkai
 # 可选：安装官方 W3C EPUBCheck（未安装时本地自动回退免 Java 的 epubcheck-ts，CI 强制跑官方版）
 brew install epubcheck
+# 可选：仅在封装单文件 .m4b 有声书时需要
+brew install ffmpeg
 ```
 
 ### 2. 安装并运行 Inkpress
@@ -46,7 +49,7 @@ uv run inkpress build examples/minimal-book
 uv run inkpress build examples/xian-dao-xian-chang
 ```
 
-### 3. 创建或导入你自己的书
+### 3. 创建、构建、核对指纹与同步
 
 ```bash
 # 从零初始化一本新书
@@ -61,9 +64,47 @@ uv run inkpress import-manifest /path/to/open-books/books-manifest.json --out-ro
 uv run inkpress check my-book
 uv run inkpress build my-book --theme editorial-a5 --paper a5 --targets pdf,epub,web,audio
 
+# 核对当前手稿与 PDF / EPUB / Web / Audio / 主站文件的 SHA-256 指纹对齐状态
+uv run inkpress status my-book --site-root /path/to/website
+# 接入 CI：若存在过期产物（STALE）则返回退出码 1
+uv run inkpress status my-book --site-root /path/to/website --fail-on-stale
+
 # 将构建产物同步至个人主站（先 --dry-run 预检）
 uv run inkpress sync-site my-book --site-root /path/to/website --dry-run
 ```
+
+---
+
+## v0.3 进阶配置（放文件即生效，不放即静默）
+
+### 1. 全书术语一致性门禁（`checks/glossary.yaml`）
+
+```yaml
+terms:
+  - canonical: "现场交付工程师"
+    aliases: ["前线部署工程师", "一线部署工程师"]
+    allow_in_quotes: true   # 默认 true：忽略中文「」『』“”与英文 "" 内的引用
+```
+
+支持行内注释豁免 `<!-- inkpress:allow-term -->`。未提供该文件时静默跳过。出版结构体检（标题跳级、空章节、孤立脚注）默认开启，可在 `book.yaml -> checks.structure: false` 关闭。
+
+### 2. 有声书口播映射、断点续跑与 `.m4b` 封装
+
+在书稿目录下可选新增 `checks/pronunciation.yaml`（仅作用于口播清洗，绝不修改原书 Markdown）：
+
+```yaml
+builtin_normalize: true     # 默认开启：日期 2026-12-28 -> 2026年12月28日、v1.5 -> v1点5
+replacements:
+  "FDE": "前线部署工程师"
+  "v1.5": "一点五版"
+regex_replacements:
+  - pattern: "\\bAPI\\b"
+    replacement: "接口"
+```
+
+构建后在 `build/audio/` 生成两个可执行脚本：
+- `bash build/audio/run_qwen3_tts.sh`：按章对比 `.sha256` 侧车缓存实现断点续跑（支持 `--dry-run` / `--force`）。
+- `bash build/audio/package_m4b.sh`：执行 `loudnorm` 响度归一化、添加章前 `0.8s` / 章尾 `1.8s` 静音缓冲、写入 `FFMETADATA1` 毫秒级章节书签并内嵌封面，输出 `build/<slug>.m4b`（支持 `--dry-run`）。
 
 ---
 
@@ -78,8 +119,8 @@ my-book/
 ├── assets/            # 封面与插图（无封面时自动生成极简排版封面）
 ├── evidence/          # [可选] 严肃非虚构源卡或 references.bib
 ├── themes/            # [可选] 自定义装帧主题（覆盖内置主题）
-├── checks/            # [可选] forbidden.txt 自定义禁用词表
-└── build/             # 派生构建产物（PDF / EPUB / Web / preflight-report.md）
+├── checks/            # [可选] forbidden.txt / glossary.yaml / pronunciation.yaml
+└── build/             # 派生构建产物（PDF / EPUB / Web / Audio / .m4b / preflight-report.md）
 ```
 
 ---
@@ -90,7 +131,7 @@ my-book/
   - `editorial-a5`（默认）：出版明体纸书风（思源宋体 + 霞鹜文楷引文 + 奇偶镜像边距 + 三线表格）。
   - `clean-sans`：现代非虚构清爽无衬线风。
 - **内置与扩展插件（`book.yaml -> plugins`）**：
-  - `audio-script`（**v0.2 内置可用**）：有声书分镜与 TTS 纯净切分导出，自动清洗代码块与表格，生成分章口播稿、`audio-manifest.json` 及 `Qwen3-TTS-MLX` 批量合成脚本。
+  - `audio-script`（**v0.3 内置可用**）：口播发音映射 + 按章 SHA-256 断点续跑 + `.m4b` 单文件章节有声书封装。
   - `vrain-classic`（外部插件槽位）：古籍刻本直排彩蛋版（对接 MIT 许可的 `vRain`）。
 
 ---

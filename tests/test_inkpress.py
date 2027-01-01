@@ -226,7 +226,6 @@ def test_audio_script_plugin_and_standalone_reader_controls(tmp_path: Path) -> N
 
 
 def test_sync_site_and_import_manifest(tmp_path: Path) -> None:
-    # Prepare fake open-books manifest with 1 published + 1 private book
     open_books = tmp_path / "open-books"
     (open_books / "book-a").mkdir(parents=True)
     (open_books / "book-a" / "book_full.md").write_text(
@@ -280,7 +279,183 @@ def test_sync_site_and_import_manifest(tmp_path: Path) -> None:
     assert rc_sync == 0
     assert (site_root / "content" / "library" / "public-book.md").is_file()
 
-    # Second sync should be idempotent up-to-date
     rc_again = cli_main(["sync-site", str(workspace / "public-book"), "--site-root", str(site_root)])
     assert rc_again == 0
 
+
+# === v0.3 Tests (Tasks 1 + 2 + 3 + 4) ===
+
+
+def test_v03_audio_pronunciation_resume_and_m4b_dry_run(tmp_path: Path) -> None:
+    book_dir = tmp_path / "audio-v03"
+    cli_main(["init", str(book_dir), "--title", "有声书进阶测试", "--author", "黄昊"])
+
+    checks_dir = book_dir / "checks"
+    checks_dir.mkdir(parents=True, exist_ok=True)
+    (checks_dir / "pronunciation.yaml").write_text(
+        """builtin_normalize: true
+replacements:
+  "FDE": "前线部署工程师"
+  "v1.5": "一点五版"
+regex_replacements:
+  - pattern: "\\\\bAPI\\\\b"
+    replacement: "接口"
+""",
+        encoding="utf-8",
+    )
+
+    ch = book_dir / "chapters" / "01-first-chapter.md"
+    orig_md = "# 第一章 现场部署\n\n2026-12-28 发布的 v1.5 与 v2.0 版本由 FDE 通过 API 完成交付。\n"
+    ch.write_text(orig_md, encoding="utf-8")
+
+    rc = cli_main(["build", str(book_dir), "--targets", "audio"])
+    assert rc == 0
+    # Source Markdown must never be mutated
+    assert ch.read_text(encoding="utf-8") == orig_md
+
+    audio_dir = book_dir / "build" / "audio"
+    manifest = json.loads((audio_dir / "audio-manifest.json").read_text(encoding="utf-8"))
+    ch1 = manifest["chapters"][1]
+    assert len(ch1["script_sha256"]) == 64
+
+    spoken = (audio_dir / ch1["script_file"]).read_text(encoding="utf-8")
+    assert "2026年12月28日" in spoken
+    assert "一点五版" in spoken
+    assert "v2点0" in spoken
+    assert "前线部署工程师" in spoken
+    assert "接口" in spoken
+
+    # Sidecar SHA-256 resume skip check
+    wav_dir = audio_dir / "wav"
+    wav_dir.mkdir(parents=True, exist_ok=True)
+    stem = Path(ch1["script_file"]).stem
+    (wav_dir / f"{stem}.wav").write_bytes(b"RIFF-fake-wav")
+    (wav_dir / f"{stem}.sha256").write_text(ch1["script_sha256"] + "\n", encoding="utf-8")
+
+    runner = audio_dir / "run_qwen3_tts.sh"
+    proc_skip = subprocess.run(["bash", str(runner), "--dry-run"], capture_output=True, text=True, check=True)
+    assert f"[SKIP] {stem}" in proc_skip.stdout
+
+    proc_force = subprocess.run(["bash", str(runner), "--dry-run", "--force"], capture_output=True, text=True, check=True)
+    assert f"[SKIP] {stem}" not in proc_force.stdout
+    assert "[DRY-RUN]" in proc_force.stdout
+
+    # .m4b packaging script dry-run must work cleanly even without ffmpeg
+    m4b_script = audio_dir / "package_m4b.sh"
+    assert m4b_script.is_file()
+    proc_m4b = subprocess.run(["bash", str(m4b_script), "--dry-run"], capture_output=True, text=True, check=True)
+    assert "loudnorm=I=-16:TP=-1.5:LRA=11" in proc_m4b.stdout
+    assert "audio-v03.m4b" in proc_m4b.stdout
+
+
+def test_v03_glossary_and_structure_gates(tmp_path: Path) -> None:
+    book_dir = tmp_path / "gate-v03"
+    cli_main(["init", str(book_dir), "--title", "术语与结构门禁", "--author", "测试作者"])
+
+    # 1. Without glossary.yaml, no TERM-* items should be emitted
+    rc_clean = cli_main(["check", str(book_dir)])
+    assert rc_clean == 0
+    rep0 = json.loads((book_dir / "build" / "preflight-report.json").read_text(encoding="utf-8"))
+    assert not any(item["code"].startswith("TERM-") for item in rep0["items"])
+    assert any(item["code"] == "STRUCT-OK" for item in rep0["items"])
+
+    # 2. Add glossary.yaml + trigger alias hit, quote exemption, comment exemption, heading skip, empty chapter, orphan footnotes
+    checks_dir = book_dir / "checks"
+    checks_dir.mkdir(parents=True, exist_ok=True)
+    (checks_dir / "glossary.yaml").write_text(
+        """terms:
+  - canonical: "现场交付工程师"
+    aliases: ["前线部署工程师", "一线部署工程师"]
+    allow_in_quotes: true
+""",
+        encoding="utf-8",
+    )
+
+    (book_dir / "chapters" / "01-first-chapter.md").write_text(
+        """# 第一章 结构与术语测试
+
+正文里写了前线部署工程师，应当触发告警。
+引用里写「前线部署工程师」应当被豁免。
+这一行写了 一线部署工程师 <!-- inkpress:allow-term --> 应当被注释豁免。
+
+### 跳级三级标题
+
+这里引用了缺失脚注[^missing_fn]。
+
+[^unused_fn]: 这是一条正文从未引用的脚注。
+""",
+        encoding="utf-8",
+    )
+    (book_dir / "chapters" / "02-empty.md").write_text("# 第二章 空章\n\n太短\n", encoding="utf-8")
+
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    report = PreflightReport(
+        book_title=cfg.title,
+        book_slug=cfg.slug,
+        manuscript_sha256=book.manuscript_sha256,
+        chapter_count=len(book.chapters),
+        total_cjk_chars=book.total_cjk_chars,
+        total_latin_words=book.total_latin_words,
+    )
+    run_preflight_checks(book, report)
+
+    term_hits = [i for i in report.items if i.code == "TERM-ALIAS"]
+    assert len(term_hits) == 1
+    assert term_hits[0].level == "WARN"
+    assert "前线部署工程师" in term_hits[0].message
+
+    assert any(i.code == "STRUCT-HEADING-SKIP" and i.level == "WARN" for i in report.items)
+    assert any(i.code == "STRUCT-EMPTY-CHAPTER" and i.level == "WARN" for i in report.items)
+    assert any(i.code == "STRUCT-FOOTNOTE-ORPHAN" and i.level == "ERROR" and "missing_fn" in i.message for i in report.items)
+    assert any(i.code == "STRUCT-FOOTNOTE-ORPHAN" and i.level == "WARN" and "unused_fn" in i.message for i in report.items)
+    assert not report.passed  # missing_fn is an ERROR
+
+
+def test_v03_standalone_fulltext_search_markup(tmp_path: Path) -> None:
+    book_dir = tmp_path / "search-v03"
+    cli_main(["init", str(book_dir), "--title", "搜索测试书", "--author", "黄昊"])
+    rc = cli_main(["build", str(book_dir), "--targets", "web"])
+    assert rc == 0
+
+    html_text = (book_dir / "build" / "web" / "standalone" / "index.html").read_text(encoding="utf-8")
+    assert 'name="inkpress-manuscript-sha256"' in html_text
+    assert 'id="searchInput"' in html_text
+    assert 'id="searchResults"' in html_text
+    assert "search-flash" in html_text
+    assert "未找到包含" in html_text
+    assert "e.key === '/'" in html_text
+
+
+def test_v03_status_command_alignment_and_stale_detection(tmp_path: Path, capsys) -> None:
+    book_dir = tmp_path / "status-v03"
+    site_root = tmp_path / "site"
+    cli_main(["init", str(book_dir), "--title", "指纹状态测试", "--author", "黄昊"])
+    assert cli_main(["build", str(book_dir), "--targets", "web,audio"]) == 0
+    assert cli_main(["sync-site", str(book_dir), "--site-root", str(site_root)]) == 0
+    capsys.readouterr()
+
+    # 1. Fresh build + synced site -> no stale items, --fail-on-stale returns 0
+    rc_ok = cli_main(["status", str(book_dir), "--site-root", str(site_root), "--json", "--fail-on-stale"])
+    assert rc_ok == 0
+    payload = json.loads(capsys.readouterr().out)
+    assert payload["has_stale"] is False
+    states = {item["name"]: item["state"] for item in payload["items"]}
+    assert states["preflight"] == "IN-SYNC"
+    assert states["web:standalone"] == "IN-SYNC"
+    assert states["web:huanghao"] == "IN-SYNC"
+    assert states["site-sync"] == "IN-SYNC"
+    assert states["audio"] == "PARTIAL"
+
+    # 2. Mutate chapter -> products become STALE and --fail-on-stale returns 1
+    ch = book_dir / "chapters" / "01-first-chapter.md"
+    ch.write_text(ch.read_text(encoding="utf-8") + "\n新增一行触发指纹漂移。\n", encoding="utf-8")
+    rc_stale = cli_main(["status", str(book_dir), "--site-root", str(site_root), "--json", "--fail-on-stale"])
+    assert rc_stale == 1
+    payload2 = json.loads(capsys.readouterr().out)
+    assert payload2["has_stale"] is True
+    states2 = {item["name"]: item["state"] for item in payload2["items"]}
+    assert states2["web:standalone"] == "STALE"
+    assert states2["web:huanghao"] == "STALE"
+    assert states2["site-sync"] == "STALE"
+    assert states2["audio"] == "STALE"

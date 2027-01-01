@@ -99,13 +99,16 @@ def _export_standalone_html(book: AssembledBook) -> Path:
             f'<li><a href="#{ch.slug}">{html.escape(ch.title)}</a></li>'
         )
         rendered = md.render(resolve_root_relative_links(ch.body, cfg.site_base_url))
-        sections.append(f'<section id="{ch.slug}" class="chapter">{rendered}</section>')
+        sections.append(
+            f'<section id="{ch.slug}" class="chapter" data-chapter-title="{html.escape(ch.title)}">{rendered}</section>'
+        )
 
     page_html = f"""<!doctype html>
 <html lang="{html.escape(cfg.lang)}" data-mode="light" data-size="md">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="inkpress-manuscript-sha256" content="{html.escape(book.manuscript_sha256)}">
   <title>{html.escape(cfg.title)} — {html.escape(cfg.author)}</title>
   <style>
 {theme_vars}
@@ -131,7 +134,7 @@ body {{
   font-family: "Noto Serif CJK SC", "Songti SC", Georgia, serif;
   line-height: 1.82;
   display: grid;
-  grid-template-columns: 276px minmax(0, 1fr);
+  grid-template-columns: 292px minmax(0, 1fr);
   min-height: 100vh;
 }}
 aside {{
@@ -158,7 +161,7 @@ aside {{
   font-size: 0.8rem;
   white-space: nowrap;
 }}
-.controls {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 16px; }}
+.controls {{ display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 14px; }}
 .controls button {{
   border: 1px solid var(--border);
   background: var(--bg);
@@ -172,6 +175,96 @@ aside {{
   border-color: var(--accent);
   color: var(--accent);
   font-weight: 600;
+}}
+.search-box {{ margin-bottom: 14px; }}
+.search-input-wrap {{
+  position: relative;
+  display: flex;
+  align-items: center;
+}}
+.search-input-wrap input {{
+  width: 100%;
+  border: 1px solid var(--border);
+  background: var(--bg);
+  color: var(--ink);
+  padding: 7px 28px 7px 10px;
+  border-radius: 6px;
+  font-size: 0.84rem;
+  outline: none;
+}}
+.search-input-wrap input:focus {{
+  border-color: var(--accent);
+}}
+.search-clear {{
+  position: absolute;
+  right: 6px;
+  border: none;
+  background: transparent;
+  color: var(--muted);
+  cursor: pointer;
+  font-size: 0.9rem;
+  padding: 2px 4px;
+  line-height: 1;
+}}
+.search-clear:hover {{ color: var(--ink); }}
+.search-meta {{
+  font-size: 0.76rem;
+  color: var(--muted);
+  margin: 6px 2px 0;
+}}
+.search-results {{
+  margin: 8px 0 14px;
+  max-height: 46vh;
+  overflow-y: auto;
+  border: 1px solid var(--border);
+  border-radius: 6px;
+  background: var(--bg);
+  padding: 6px;
+}}
+.search-group-title {{
+  font-size: 0.76rem;
+  font-weight: 700;
+  color: var(--muted);
+  padding: 6px 6px 4px;
+  border-bottom: 1px solid var(--border);
+  margin-bottom: 4px;
+}}
+.search-hit {{
+  display: block;
+  width: 100%;
+  text-align: left;
+  border: none;
+  background: transparent;
+  color: var(--ink);
+  padding: 6px 8px;
+  border-radius: 5px;
+  cursor: pointer;
+  font-size: 0.8rem;
+  line-height: 1.5;
+  margin-bottom: 2px;
+}}
+.search-hit:hover,
+.search-hit.current {{
+  background: var(--surface);
+  outline: 1px solid var(--accent);
+}}
+.search-hit mark {{
+  background: rgba(158, 42, 43, 0.2);
+  color: inherit;
+  padding: 0 2px;
+  border-radius: 2px;
+  font-weight: 600;
+}}
+.search-empty {{
+  padding: 12px 8px;
+  font-size: 0.8rem;
+  color: var(--muted);
+  text-align: center;
+}}
+.search-flash {{
+  background: rgba(158, 42, 43, 0.14);
+  border-radius: 4px;
+  transition: background 0.6s ease;
 }}
 nav ul {{ list-style: none; padding: 0; margin: 0; }}
 nav li {{ margin: 6px 0; }}
@@ -214,7 +307,7 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
   body {{ grid-template-columns: 1fr; }}
   aside {{ position: sticky; top: 0; height: auto; z-index: 50; padding: 14px 18px; border-right: none; border-bottom: 1px solid var(--border); }}
   .toc-toggle {{ display: inline-block; }}
-  .toc-panel {{ display: none; margin-top: 12px; max-height: 62vh; overflow-y: auto; }}
+  .toc-panel {{ display: none; margin-top: 12px; max-height: 68vh; overflow-y: auto; }}
   aside.open .toc-panel {{ display: block; }}
   main {{ padding: 28px 20px 64px; }}
 }}
@@ -238,6 +331,14 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
         <button data-size-btn="sm" onclick="setSize('sm')">小字</button>
         <button data-size-btn="md" onclick="setSize('md')">标准</button>
         <button data-size-btn="lg" onclick="setSize('lg')">大字</button>
+      </div>
+      <div class="search-box" role="search">
+        <div class="search-input-wrap">
+          <input id="searchInput" type="search" placeholder="搜索全书（按 / 聚焦）" aria-label="全文搜索" autocomplete="off">
+          <button id="searchClear" class="search-clear" type="button" title="清空搜索 (Esc)" hidden>×</button>
+        </div>
+        <div id="searchMeta" class="search-meta" hidden></div>
+        <div id="searchResults" class="search-results" hidden></div>
       </div>
       <nav><ul>{''.join(toc_items)}</ul></nav>
     </div>
@@ -286,6 +387,10 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
 
       const sidebar = document.getElementById('sidebar');
       const tocToggle = document.getElementById('tocToggle');
+      function closeDrawer() {{
+        sidebar.classList.remove('open');
+        if (tocToggle) tocToggle.setAttribute('aria-expanded', 'false');
+      }}
       if (tocToggle) {{
         tocToggle.addEventListener('click', function() {{
           const open = sidebar.classList.toggle('open');
@@ -293,10 +398,7 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
         }});
       }}
       document.querySelectorAll('nav a').forEach(function(a) {{
-        a.addEventListener('click', function() {{
-          sidebar.classList.remove('open');
-          if (tocToggle) tocToggle.setAttribute('aria-expanded', 'false');
-        }});
+        a.addEventListener('click', closeDrawer);
       }});
 
       const bar = document.getElementById('progressBar');
@@ -335,6 +437,167 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
         }}, {{ rootMargin: '-15% 0px -70% 0px' }});
         sections.forEach(function(sec) {{ observer.observe(sec); }});
       }}
+
+      // Full-text native search (zero external dependencies)
+      const searchInput = document.getElementById('searchInput');
+      const searchClear = document.getElementById('searchClear');
+      const searchMeta = document.getElementById('searchMeta');
+      const searchResults = document.getElementById('searchResults');
+      const searchBlocks = [];
+      sections.forEach(function(sec) {{
+        const chTitle = sec.getAttribute('data-chapter-title') || sec.id;
+        sec.querySelectorAll('h1, h2, h3, h4, p, li, blockquote, td, th, pre').forEach(function(el) {{
+          const raw = (el.textContent || '').replace(/\\s+/g, ' ').trim();
+          if (raw) {{
+            searchBlocks.push({{
+              chapterId: sec.id,
+              chapterTitle: chTitle,
+              el: el,
+              text: raw,
+              lower: raw.toLowerCase()
+            }});
+          }}
+        }});
+      }});
+
+      function escapeHtml(s) {{
+        return s.replace(/[&<>"']/g, function(ch) {{
+          return ({{'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}})[ch];
+        }});
+      }}
+
+      let currentHits = [];
+      let activeHitIdx = -1;
+      let flashTimer = null;
+      let lastFlashed = null;
+
+      function focusHit(idx, shouldCloseDrawer) {{
+        if (!currentHits.length) return;
+        activeHitIdx = ((idx % currentHits.length) + currentHits.length) % currentHits.length;
+        const hit = currentHits[activeHitIdx];
+        searchResults.querySelectorAll('.search-hit').forEach(function(btn, i) {{
+          btn.classList.toggle('current', i === activeHitIdx);
+          if (i === activeHitIdx) {{
+            btn.scrollIntoView({{ block: 'nearest' }});
+          }}
+        }});
+        if (lastFlashed) lastFlashed.classList.remove('search-flash');
+        hit.el.scrollIntoView({{ behavior: 'smooth', block: 'center' }});
+        hit.el.classList.add('search-flash');
+        lastFlashed = hit.el;
+        clearTimeout(flashTimer);
+        flashTimer = setTimeout(function() {{
+          if (lastFlashed) lastFlashed.classList.remove('search-flash');
+        }}, 2200);
+        if (shouldCloseDrawer) closeDrawer();
+      }}
+
+      function clearSearch(blurInput) {{
+        if (!searchInput) return;
+        searchInput.value = '';
+        currentHits = [];
+        activeHitIdx = -1;
+        searchResults.innerHTML = '';
+        searchResults.hidden = true;
+        searchMeta.hidden = true;
+        searchClear.hidden = true;
+        if (lastFlashed) lastFlashed.classList.remove('search-flash');
+        if (blurInput) searchInput.blur();
+      }}
+
+      function runSearch() {{
+        const q = (searchInput.value || '').trim();
+        if (!q) {{
+          clearSearch(false);
+          return;
+        }}
+        searchClear.hidden = false;
+        const qLower = q.toLowerCase();
+        const grouped = new Map();
+        currentHits = [];
+        activeHitIdx = -1;
+
+        for (let i = 0; i < searchBlocks.length; i++) {{
+          const blk = searchBlocks[i];
+          const pos = blk.lower.indexOf(qLower);
+          if (pos === -1) continue;
+          const start = Math.max(0, pos - 25);
+          const end = Math.min(blk.text.length, pos + q.length + 25);
+          const prefix = (start > 0 ? '…' : '') + escapeHtml(blk.text.slice(start, pos));
+          const matchText = escapeHtml(blk.text.slice(pos, pos + q.length));
+          const suffix = escapeHtml(blk.text.slice(pos + q.length, end)) + (end < blk.text.length ? '…' : '');
+          const hitObj = {{
+            el: blk.el,
+            snippetHtml: prefix + '<mark>' + matchText + '</mark>' + suffix
+          }};
+          const hitIndex = currentHits.length;
+          currentHits.push(hitObj);
+          if (!grouped.has(blk.chapterTitle)) grouped.set(blk.chapterTitle, []);
+          grouped.get(blk.chapterTitle).push({{ hitIndex: hitIndex, snippetHtml: hitObj.snippetHtml }});
+        }}
+
+        searchResults.hidden = false;
+        searchMeta.hidden = false;
+        if (!currentHits.length) {{
+          searchMeta.textContent = '0 条匹配';
+          searchResults.innerHTML = '<div class="search-empty">未找到包含「' + escapeHtml(q) + '」的内容</div>';
+          return;
+        }}
+
+        searchMeta.textContent = '共 ' + currentHits.length + ' 处匹配（Enter 循环跳转，Esc 清空）';
+        const parts = [];
+        grouped.forEach(function(items, chTitle) {{
+          parts.push('<div class="search-group-title">' + escapeHtml(chTitle) + '（' + items.length + '）</div>');
+          items.forEach(function(item) {{
+            parts.push('<button type="button" class="search-hit" data-hit-idx="' + item.hitIndex + '">' + item.snippetHtml + '</button>');
+          }});
+        }});
+        searchResults.innerHTML = parts.join('');
+        searchResults.querySelectorAll('.search-hit').forEach(function(btn) {{
+          btn.addEventListener('click', function() {{
+            focusHit(parseInt(btn.getAttribute('data-hit-idx'), 10), true);
+          }});
+        }});
+      }}
+
+      if (searchInput) {{
+        let searchTimer = null;
+        searchInput.addEventListener('input', function() {{
+          clearTimeout(searchTimer);
+          searchTimer = setTimeout(runSearch, 60);
+        }});
+        searchInput.addEventListener('keydown', function(e) {{
+          if (e.key === 'Escape') {{
+            e.preventDefault();
+            clearSearch(true);
+          }} else if (e.key === 'Enter' && currentHits.length) {{
+            e.preventDefault();
+            const step = e.shiftKey ? -1 : 1;
+            const next = activeHitIdx === -1 ? 0 : activeHitIdx + step;
+            focusHit(next, false);
+          }}
+        }});
+      }}
+      if (searchClear) {{
+        searchClear.addEventListener('click', function() {{
+          clearSearch(false);
+          searchInput.focus();
+        }});
+      }}
+      document.addEventListener('keydown', function(e) {{
+        const tag = (e.target && e.target.tagName) ? e.target.tagName.toLowerCase() : '';
+        if (e.key === '/' && tag !== 'input' && tag !== 'textarea' && !e.ctrlKey && !e.metaKey && !e.altKey) {{
+          e.preventDefault();
+          sidebar.classList.add('open');
+          if (tocToggle) tocToggle.setAttribute('aria-expanded', 'true');
+          if (searchInput) {{
+            searchInput.focus();
+            searchInput.select();
+          }}
+        }} else if (e.key === 'Escape' && document.activeElement !== searchInput && searchInput && searchInput.value) {{
+          clearSearch(false);
+        }}
+      }});
     }})();
   </script>
 </body>

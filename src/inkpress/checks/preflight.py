@@ -1,11 +1,14 @@
-"""Pre-build manuscript discipline, link, and evidence consistency checks."""
+"""Pre-build manuscript discipline, link, evidence, glossary, and structure checks."""
 
 from __future__ import annotations
 
 import re
+from dataclasses import dataclass
 from pathlib import Path
 
-from inkpress.assembler import AssembledBook
+import yaml
+
+from inkpress.assembler import AssembledBook, CJK_CHAR_RE, WORD_RE
 from inkpress.checks import PreflightReport
 
 PLACEHOLDERS = [
@@ -26,11 +29,26 @@ OVERCLAIM_ZH = [
     "无可辩驳",
 ]
 
+ALLOW_TERM_COMMENT = "<!-- inkpress:allow-term -->"
+
 IMAGE_RE = re.compile(r"!\[[^\]]*\]\(([^)]+)\)")
 LINK_RE = re.compile(r"(?<!!)\[[^\]]+\]\(([^)]+)\)")
 CITE_RE = re.compile(r"\[@([A-Za-z0-9_:-]+)\]")
 BIB_KEY_RE = re.compile(r"@\w+\s*\{\s*([^,\s]+)\s*,")
 FENCE_RE = re.compile(r"^\s*(`{3,}|~{3,})")
+ATX_HEADING_RE = re.compile(r"^(#{1,6})\s+\S")
+INLINE_CODE_RE = re.compile(r"`[^`]*`")
+QUOTED_SEGMENTS_RE = re.compile(r"「[^」]*」|『[^』]*』|“[^”]*”|\"[^\"\n]*\"")
+FOOTNOTE_DEF_RE = re.compile(r"^\[\^([^\]]+)\]:")
+FOOTNOTE_REF_RE = re.compile(r"\[\^([^\]]+)\](?!:)")
+HTML_COMMENT_RE = re.compile(r"<!--.*?-->", re.DOTALL)
+
+
+@dataclass
+class GlossaryRule:
+    canonical: str
+    aliases: list[str]
+    allow_in_quotes: bool = True
 
 
 def _iter_non_code_lines(text: str):
@@ -62,6 +80,156 @@ def _load_extra_forbidden(book_root: Path, cfg_words: list[str]) -> list[str]:
             if w and not w.startswith("#"):
                 words.append(w)
     return list(dict.fromkeys(words))
+
+
+def _load_glossary_rules(book_root: Path) -> list[GlossaryRule] | None:
+    """Load optional `checks/glossary.yaml`. Returns None when the file does not exist."""
+    glossary_path = book_root / "checks" / "glossary.yaml"
+    if not glossary_path.is_file():
+        return None
+
+    raw = yaml.safe_load(glossary_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise ValueError(f"checks/glossary.yaml 根节点必须是 YAML 映射：{glossary_path}")
+
+    rules: list[GlossaryRule] = []
+    for entry in raw.get("terms") or []:
+        if not isinstance(entry, dict):
+            continue
+        canonical = str(entry.get("canonical", "")).strip()
+        aliases = [str(a).strip() for a in (entry.get("aliases") or []) if str(a).strip()]
+        if canonical and aliases:
+            rules.append(
+                GlossaryRule(
+                    canonical=canonical,
+                    aliases=aliases,
+                    allow_in_quotes=bool(entry.get("allow_in_quotes", True)),
+                )
+            )
+    return rules
+
+
+def _check_glossary(book: AssembledBook, report: PreflightReport) -> None:
+    rules = _load_glossary_rules(book.config.root)
+    if rules is None:
+        # Progressive disclosure: stay completely silent when no glossary.yaml is present
+        return
+
+    cfg = book.config.checks
+    level = "ERROR" if cfg.strict else "WARN"
+    hits = 0
+
+    for ch in book.chapters:
+        for lineno, line in _iter_non_code_lines(ch.body):
+            if ALLOW_TERM_COMMENT in line:
+                continue
+            loc = f"{ch.rel_path}:{lineno}"
+            no_inline_code = INLINE_CODE_RE.sub("", line)
+            no_quotes = QUOTED_SEGMENTS_RE.sub("", no_inline_code)
+
+            for rule in rules:
+                haystack = no_quotes if rule.allow_in_quotes else no_inline_code
+                for alias in rule.aliases:
+                    if alias in haystack:
+                        hits += 1
+                        report.add(
+                            level,
+                            "TERM-ALIAS",
+                            f"术语不统一：命中别名 `{alias}`，建议统一为规范术语 `{rule.canonical}`",
+                            loc,
+                        )
+
+    if hits == 0:
+        report.add(
+            "PASS",
+            "TERM-CLEAN",
+            f"全书术语一致性检查通过（已校验 {len(rules)} 组规范术语）",
+        )
+
+
+def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
+    cfg = book.config.checks
+    skip_level = "ERROR" if cfg.strict else "WARN"
+    issues = 0
+
+    footnote_defs: dict[str, list[str]] = {}
+    footnote_refs: dict[str, list[str]] = {}
+
+    for ch in book.chapters:
+        prev_heading_level = 0
+        non_heading_parts: list[str] = []
+
+        for lineno, line in _iter_non_code_lines(ch.body):
+            loc = f"{ch.rel_path}:{lineno}"
+
+            # 1. Heading skip check
+            hm = ATX_HEADING_RE.match(line)
+            if hm:
+                level = len(hm.group(1))
+                if prev_heading_level > 0 and level - prev_heading_level > 1:
+                    issues += 1
+                    report.add(
+                        skip_level,
+                        "STRUCT-HEADING-SKIP",
+                        f"标题层级跳级：从 H{prev_heading_level} 直接跳至 H{level}（跨级超过 1）",
+                        loc,
+                    )
+                prev_heading_level = level
+            else:
+                non_heading_parts.append(line)
+
+            # 2. Footnote definitions & references (outside inline code)
+            dm = FOOTNOTE_DEF_RE.match(line)
+            if dm:
+                fid = dm.group(1).strip()
+                footnote_defs.setdefault(fid, []).append(loc)
+                # Scan the rest of the definition line for nested refs if any
+                rest = INLINE_CODE_RE.sub("", line[dm.end() :])
+                for rm in FOOTNOTE_REF_RE.finditer(rest):
+                    footnote_refs.setdefault(rm.group(1).strip(), []).append(loc)
+            else:
+                clean_line = INLINE_CODE_RE.sub("", line)
+                for rm in FOOTNOTE_REF_RE.finditer(clean_line):
+                    footnote_refs.setdefault(rm.group(1).strip(), []).append(loc)
+
+        # 3. Empty chapter check (substantive content outside headings)
+        substantive_text = HTML_COMMENT_RE.sub("", "\n".join(non_heading_parts))
+        # Also count any non-empty fenced code block content so code-only chapters aren't falsely flagged
+        cjk_count = len(CJK_CHAR_RE.findall(substantive_text))
+        latin_count = len(WORD_RE.findall(substantive_text))
+        has_fenced_code = bool(FENCE_RE.search(ch.body))
+        if (cjk_count + latin_count) < 5 and not has_fenced_code:
+            issues += 1
+            report.add(
+                "WARN",
+                "STRUCT-EMPTY-CHAPTER",
+                f"疑似空章节：除标题外实质内容仅 {cjk_count + latin_count} 字/词（阈值 5）",
+                ch.rel_path,
+            )
+
+    # 4. Orphan footnotes across the book
+    for fid, locs in footnote_refs.items():
+        if fid not in footnote_defs:
+            issues += 1
+            report.add(
+                "ERROR",
+                "STRUCT-FOOTNOTE-ORPHAN",
+                f"孤立脚注引用：正文引用了 `[^{fid}]` 但全书缺少对应 `[^{fid}]:` 定义",
+                locs[0],
+            )
+
+    for fid, locs in footnote_defs.items():
+        if fid not in footnote_refs:
+            issues += 1
+            report.add(
+                "WARN",
+                "STRUCT-FOOTNOTE-ORPHAN",
+                f"未使用的脚注定义：定义了 `[^{fid}]:` 但正文从未引用",
+                locs[0],
+            )
+
+    if issues == 0:
+        report.add("PASS", "STRUCT-OK", "出版结构体检通过（标题层级、章节正文与脚注引用完整）")
 
 
 def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
@@ -137,6 +305,11 @@ def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
 
     if cfg.evidence:
         _check_evidence(book, report)
+
+    _check_glossary(book, report)
+
+    if cfg.structure:
+        _check_structure(book, report)
 
 
 def _check_evidence(book: AssembledBook, report: PreflightReport) -> None:

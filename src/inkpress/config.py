@@ -14,6 +14,7 @@ class CheckConfig:
     discipline: bool = True
     links: bool = True
     evidence: bool = True
+    structure: bool = True
     epubcheck: bool = True
     pdf_fonts: bool = True
     strict: bool = False
@@ -95,6 +96,7 @@ def load_book_config(book_dir: Path) -> BookConfig:
         discipline=bool(checks_raw.get("discipline", True)),
         links=bool(checks_raw.get("links", True)),
         evidence=bool(checks_raw.get("evidence", True)),
+        structure=bool(checks_raw.get("structure", True)),
         epubcheck=bool(checks_raw.get("epubcheck", True)),
         pdf_fonts=bool(checks_raw.get("pdf_fonts", True)),
         strict=bool(checks_raw.get("strict", False)),
