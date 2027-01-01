@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import hashlib
+import io
 import json
 import os
 import urllib.request
+import zipfile
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Callable
@@ -67,8 +69,8 @@ FONT_MANIFEST: tuple[FontAsset, ...] = (
         id="zhuque-fangsong-regular",
         family="Zhuque Fangsong",
         filename="ZhuqueFangsong-Regular.ttf",
-        url="https://github.com/TrionesType/zhuque/releases/latest/download/ZhuqueFangsong-Regular.ttf",
-        sha256="",
+        url="https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+        sha256="558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
         license="SIL OFL 1.1",
         role="fangsong-editorial",
     ),
@@ -76,8 +78,8 @@ FONT_MANIFEST: tuple[FontAsset, ...] = (
         id="cormorant-garamond-regular",
         family="Cormorant Garamond",
         filename="CormorantGaramond-Regular.ttf",
-        url="https://github.com/CatharsisFonts/Cormorant/raw/master/2.%20TrueType%20Font%20Files/CormorantGaramond-Regular.ttf",
-        sha256="",
+        url="https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond%5Bwght%5D.ttf",
+        sha256="b20b7d9626dd956b2c5e558692ad328b1f19e3275e2782db4fa07670d83f35e0",
         license="SIL OFL 1.1",
         role="latin-display",
     ),
@@ -246,6 +248,21 @@ def _default_fetch(url: str, timeout: int = 30) -> bytes:
         return resp.read()
 
 
+def _extract_font_payload(raw: bytes, target_filename: str) -> bytes:
+    """If downloaded payload is a ZIP archive, extract the matching font file."""
+    if raw[:4] != b"PK\x03\x04":
+        return raw
+    with zipfile.ZipFile(io.BytesIO(raw)) as zf:
+        names = zf.namelist()
+        for name in names:
+            if Path(name).name.lower() == target_filename.lower():
+                return zf.read(name)
+        for name in names:
+            if name.lower().endswith((".ttf", ".otf", ".ttc")) and not Path(name).name.startswith("."):
+                return zf.read(name)
+    raise ValueError(f"ZIP 压缩包中未找到目标字体文件：{target_filename}")
+
+
 def sync_fonts(
     cache_dir: Path | None = None,
     *,
@@ -284,7 +301,7 @@ def sync_fonts(
 
         tmp_path = target_dir / f".{asset.filename}.tmp"
         try:
-            payload = fetch_fn(asset.url, timeout)
+            payload = _extract_font_payload(fetch_fn(asset.url, timeout), asset.filename)
             actual_sha = _sha256_bytes(payload).lower()
             if expected_sha:
                 if actual_sha != expected_sha:
