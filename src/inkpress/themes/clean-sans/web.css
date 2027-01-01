@@ -1,0 +1,24 @@
+:root {
+  --bg: #ffffff;
+  --surface: #f8fafc;
+  --ink: #111827;
+  --muted: #6b7280;
+  --accent: #1d4ed8;
+  --border: #e5e7eb;
+}
+:root[data-mode="sepia"] {
+  --bg: #f6f1e4;
+  --surface: #ede5d3;
+  --ink: #27211a;
+  --muted: #6d6153;
+  --accent: #1e40af;
+  --border: #dcd2bc;
+}
+:root[data-mode="dark"] {
+  --bg: #0f1115;
+  --surface: #171a21;
+  --ink: #e5e7eb;
+  --muted: #9ca3af;
+  --accent: #60a5fa;
+  --border: #2a2f3a;
+}

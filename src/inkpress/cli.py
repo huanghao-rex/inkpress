@@ -1,0 +1,483 @@
+"""Inkpress (墨印) command-line interface."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import re
+import shutil
+import subprocess
+import sys
+from pathlib import Path
+
+import yaml
+
+from inkpress import __version__
+from inkpress.assembler import assemble_book
+from inkpress.checks import PreflightReport
+from inkpress.checks.postflight import check_epub_validity, check_pdf_preflight
+from inkpress.checks.preflight import run_preflight_checks
+from inkpress.config import load_book_config
+from inkpress.exporters.epub_pandoc import export_epub
+from inkpress.exporters.pdf_typst import export_pdf
+from inkpress.exporters.web_export import export_web
+from inkpress.plugins import BUILTIN_PLUGINS, RESERVED_PLUGINS
+from inkpress.sync import sync_huanghao_site
+
+
+def cmd_init(args: argparse.Namespace) -> int:
+    target = Path(args.dir).resolve()
+    chapters_dir = target / "chapters"
+    (target / "assets").mkdir(parents=True, exist_ok=True)
+    chapters_dir.mkdir(parents=True, exist_ok=True)
+
+    book_yaml = target / "book.yaml"
+    if book_yaml.exists() and not args.force:
+        print(f"目录已存在 book.yaml：{book_yaml}（如需覆盖请加 --force）", file=sys.stderr)
+        return 1
+
+    slug = target.name.lower().replace(" ", "-")
+    book_yaml.write_text(
+        f"""title: "{args.title}"
+subtitle: "一本从干净 Markdown 出发的开源书"
+author: "{args.author}"
+publisher: "Inkpress Open Books"
+version: "v0.1"
+date: "2027-01-01"
+lang: "zh-CN"
+slug: "{slug}"
+license: "CC BY-NC-SA 4.0"
+theme: "editorial-a5"
+paper: "a5"
+web_mode: "both"
+targets:
+  - pdf
+  - epub
+  - web
+checks:
+  discipline: true
+  links: true
+  evidence: true
+  epubcheck: true
+  pdf_fonts: true
+  strict: false
+""",
+        encoding="utf-8",
+    )
+
+    (chapters_dir / "00-preface.md").write_text(
+        """# 前言 为什么写这本书
+
+这是一本由 **Inkpress（墨印）** 单源构建的示例书。你只需要维护干净的 Markdown 章节，运行一条 `inkpress build` 命令，就能同时得到 A5 印刷级 PDF、通过 EPUBCheck 校验的 EPUB 3，以及静态网页阅读版。
+
+> 好的排版不喧宾夺主，它让读者的注意力停留在思想本身。
+""",
+        encoding="utf-8",
+    )
+    (chapters_dir / "01-first-chapter.md").write_text(
+        """# 第一章 从第一份真实交付开始
+
+写作和工程一样，都需要把标准前置。
+
+## 三端同步输出
+
+| 格式 | 主力引擎 | 核心门禁 |
+|---|---|---|
+| 印刷 PDF | Typst 0.15 | 字体完整嵌入、页数奇偶提醒 |
+| 电子书 EPUB 3 | Pandoc 3.15 | EPUBCheck 0 Error |
+| 静态网页书 | 原生 HTML / huanghao.ink 协议 | 源稿 SHA-256 一致性 |
+""",
+        encoding="utf-8",
+    )
+
+    print(f"已初始化 Inkpress 书稿项目：{target}")
+    print(f"下一步：运行 `inkpress build {target}`")
+    return 0
+
+
+def cmd_doctor(_args: argparse.Namespace) -> int:
+    print(f"Inkpress（墨印）v{__version__} 环境体检")
+    print("-" * 52)
+    checks = [
+        ("typst", "印刷 PDF 引擎", "brew install typst"),
+        ("pandoc", "EPUB 3 与 Markdown 转换引擎", "brew install pandoc"),
+        ("epubcheck", "官方 W3C EPUB 校验器（推荐）", "brew install epubcheck"),
+        ("npx", "本地免 Java EPUBCheck 备选", "brew install node"),
+    ]
+    missing_required = False
+    for bin_name, desc, install_hint in checks:
+        found = shutil.which(bin_name)
+        status = f"OK  ({found})" if found else f"缺失 -> {install_hint}"
+        if not found and bin_name in ("typst", "pandoc"):
+            missing_required = True
+        print(f"  {bin_name:<12} | {desc:<24} | {status}")
+
+    font_dir = Path.home() / "Library/Fonts"
+    noto_found = any(font_dir.glob("NotoSerifCJKsc-*.otf")) if font_dir.is_dir() else False
+    wenkai_found = any(font_dir.glob("LXGWWenKai-*.ttf")) if font_dir.is_dir() else False
+    print(f"  {'思源宋体':<10} | {'印刷正文主字族':<20} | {'OK' if noto_found else '缺失 -> brew install --cask font-noto-serif-cjk-sc'}")
+    print(f"  {'霞鹜文楷':<10} | {'引文与强调字族':<20} | {'OK' if wenkai_found else '缺失 -> brew install --cask font-lxgw-wenkai'}")
+    return 1 if missing_required else 0
+
+
+def cmd_check(args: argparse.Namespace) -> int:
+    book_dir = Path(args.dir).resolve()
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    report = PreflightReport(
+        book_title=cfg.title,
+        book_slug=cfg.slug,
+        manuscript_sha256=book.manuscript_sha256,
+        chapter_count=len(book.chapters),
+        total_cjk_chars=book.total_cjk_chars,
+        total_latin_words=book.total_latin_words,
+    )
+    run_preflight_checks(book, report)
+    md_path, _ = report.write(cfg.build_dir)
+    print(f"前置门禁结果：{'PASS' if report.passed else 'FAIL'}（错误 {report.error_count} / 警告 {report.warn_count}）")
+    print(f"报告已写入：{md_path}")
+    return 0 if report.passed else 1
+
+
+def cmd_build(args: argparse.Namespace) -> int:
+    book_dir = Path(args.dir).resolve()
+    cfg = load_book_config(book_dir)
+    if args.theme:
+        cfg.theme = args.theme
+    if args.paper:
+        cfg.paper = args.paper.lower()
+    if args.targets:
+        cfg.targets = [t.strip().lower() for t in args.targets.split(",") if t.strip()]
+
+    book = assemble_book(cfg)
+    cfg.build_dir.mkdir(parents=True, exist_ok=True)
+
+    report = PreflightReport(
+        book_title=cfg.title,
+        book_slug=cfg.slug,
+        manuscript_sha256=book.manuscript_sha256,
+        chapter_count=len(book.chapters),
+        total_cjk_chars=book.total_cjk_chars,
+        total_latin_words=book.total_latin_words,
+    )
+
+    # 1. Pre-build gates
+    run_preflight_checks(book, report)
+    if not report.passed and not args.allow_errors:
+        md_path, _ = report.write(cfg.build_dir)
+        print(f"前置门禁未通过（错误 {report.error_count}），已阻断构建。详情见：{md_path}", file=sys.stderr)
+        return 1
+
+    # 2. Target builds
+    if "pdf" in cfg.targets:
+        pdf_path = export_pdf(book)
+        report.artifacts["pdf"] = str(pdf_path.relative_to(cfg.root))
+        if cfg.checks.pdf_fonts:
+            pdf_meta = check_pdf_preflight(pdf_path, report)
+            if pdf_meta:
+                report.artifacts["pdf_pages"] = pdf_meta["pages"]
+
+    if "epub" in cfg.targets:
+        epub_path = export_epub(book)
+        report.artifacts["epub"] = str(epub_path.relative_to(cfg.root))
+        if cfg.checks.epubcheck:
+            check_epub_validity(epub_path, report)
+
+    if "web" in cfg.targets:
+        web_out = export_web(book)
+        for k, p in web_out.items():
+            report.artifacts[k] = str(p.relative_to(cfg.root))
+
+    # Execute built-in plugins (enabled via book.yaml `plugins:` or `--targets audio`)
+    plugins_to_run: dict[str, object] = {}
+    if "audio" in cfg.targets or "audio-script" in cfg.targets:
+        plugins_to_run["audio-script"] = cfg.plugins.get("audio-script") or True
+    for plugin_name, plugin_cfg in cfg.plugins.items():
+        if plugin_cfg:
+            plugins_to_run[plugin_name] = plugin_cfg
+
+    for plugin_name, plugin_cfg in plugins_to_run.items():
+        if plugin_name in BUILTIN_PLUGINS:
+            plugin = BUILTIN_PLUGINS[plugin_name]
+            out_path = plugin.build(book, plugin_cfg if isinstance(plugin_cfg, dict) else {})
+            report.artifacts[f"plugin:{plugin_name}"] = str(out_path.relative_to(cfg.root))
+            report.add("PASS", "PLUGIN-OK", f"插件 `{plugin_name}` 执行完成 -> `{out_path.relative_to(cfg.root)}`")
+        else:
+            desc = RESERVED_PLUGINS.get(plugin_name, "自定义扩展插件")
+            report.add("INFO", "PLUGIN-SLOT", f"已声明外部插件槽位 `{plugin_name}`（{desc}），需安装对应扩展后执行")
+
+    md_path, json_path = report.write(cfg.build_dir)
+    print(f"构建完成：《{cfg.title}》({cfg.slug})")
+    print(f"门禁总评：{'PASS' if report.passed else 'FAIL'}（错误 {report.error_count} / 警告 {report.warn_count}）")
+    for k, v in report.artifacts.items():
+        print(f"  - {k}: {v}")
+    print(f"体检报告：{md_path}")
+    print(f"JSON报告：{json_path}")
+    return 0 if report.passed else 1
+
+
+def _split_markdown_by_h1(raw_text: str) -> tuple[str, list[tuple[str, str]]]:
+    """Split a single Markdown book into (optional_book_title, [(heading, body), ...])."""
+    frontmatter_re = re.compile(r"\A---\s*\n(.*?)\n---\s*\n", re.DOTALL)
+    fm_title = ""
+    m_fm = frontmatter_re.match(raw_text)
+    if m_fm:
+        try:
+            meta = yaml.safe_load(m_fm.group(1)) or {}
+            if isinstance(meta, dict) and meta.get("title"):
+                fm_title = str(meta["title"]).strip()
+        except yaml.YAMLError:
+            pass
+        raw_text = raw_text[m_fm.end() :]
+
+    fence_re = re.compile(r"^\s*(`{3,}|~{3,})")
+    h1_re = re.compile(r"^#\s+(.+?)\s*$")
+    sections: list[tuple[str, list[str]]] = []
+    preamble: list[str] = []
+    in_fence = False
+    fence_char = ""
+    fence_len = 0
+
+    for line in raw_text.splitlines():
+        mf = fence_re.match(line)
+        if mf:
+            marker = mf.group(1)
+            if not in_fence:
+                in_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+            elif marker[0] == fence_char and len(marker) >= fence_len:
+                in_fence = False
+        if not in_fence:
+            mh = h1_re.match(line)
+            if mh:
+                sections.append((mh.group(1).strip(), [line]))
+                continue
+        if sections:
+            sections[-1][1].append(line)
+        else:
+            preamble.append(line)
+
+    if not sections:
+        body = raw_text.strip()
+        return fm_title, [(fm_title or "正文", body)] if body else []
+
+    # If the very first H1 only contains short book-level metadata/subtitle before the real chapters,
+    # treat it as the book title when there are multiple H1 sections.
+    book_title = fm_title
+    if len(sections) >= 2:
+        first_heading, first_lines = sections[0]
+        first_body = "\n".join(first_lines[1:]).strip()
+        non_empty = [ln for ln in first_body.splitlines() if ln.strip() and ln.strip() != "---"]
+        if len(non_empty) <= 6 and len(first_body) < 300:
+            if not book_title:
+                book_title = first_heading
+            sections = sections[1:]
+
+    result = [(h, "\n".join(lines).strip() + "\n") for h, lines in sections]
+    return book_title, result
+
+
+def cmd_import(args: argparse.Namespace) -> int:
+    source = Path(args.source).resolve()
+    if not source.is_file():
+        print(f"未找到源 Markdown 文件：{source}", file=sys.stderr)
+        return 1
+
+    target = Path(args.dir).resolve()
+    book_yaml = target / "book.yaml"
+    if book_yaml.exists() and not args.force:
+        print(f"目标目录已存在 book.yaml：{book_yaml}（如需覆盖请加 --force）", file=sys.stderr)
+        return 1
+
+    raw = source.read_text(encoding="utf-8")
+    inferred_title, sections = _split_markdown_by_h1(raw)
+    if not sections:
+        print(f"源文件内容为空，无法导入：{source}", file=sys.stderr)
+        return 1
+
+    title = args.title or inferred_title or source.stem
+    slug = args.slug or source.stem.lower().replace(" ", "-")
+    chapters_dir = target / "chapters"
+    (target / "assets").mkdir(parents=True, exist_ok=True)
+    chapters_dir.mkdir(parents=True, exist_ok=True)
+
+    # Clear existing chapter files when --force is used
+    if args.force:
+        for old in chapters_dir.glob("*.md"):
+            old.unlink()
+
+    for idx, (_heading, body) in enumerate(sections):
+        (chapters_dir / f"{idx:02d}-chapter.md").write_text(body, encoding="utf-8")
+
+    cfg_data = {
+        "title": title,
+        "subtitle": args.subtitle or "",
+        "author": args.author,
+        "publisher": "Inkpress Open Books",
+        "version": "v0.1",
+        "date": "2027-01-01",
+        "lang": "zh-CN",
+        "slug": slug,
+        "license": "CC BY-NC-SA 4.0",
+        "site_base_url": args.site_base_url or "",
+        "theme": "editorial-a5",
+        "paper": "a5",
+        "pad_even_pages": True,
+        "web_mode": "both",
+        "targets": ["pdf", "epub", "web"],
+        "checks": {
+            "discipline": True,
+            "links": True,
+            "evidence": True,
+            "epubcheck": True,
+            "pdf_fonts": True,
+            "strict": False,
+        },
+    }
+    book_yaml.write_text(
+        yaml.safe_dump(cfg_data, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    print(f"已导入单文件书稿：{source.name} -> {target}（共拆分 {len(sections)} 章）")
+    print(f"下一步：运行 `inkpress build {target}`")
+    return 0
+
+
+def cmd_sync_site(args: argparse.Namespace) -> int:
+    result = sync_huanghao_site(
+        Path(args.dir),
+        Path(args.site_root),
+        dry_run=bool(args.dry_run),
+    )
+    if result.status == "up-to-date":
+        print(f"[UP-TO-DATE] {result.slug} -> {result.target_file}（内容一致，无需同步）")
+    elif result.status == "would-update":
+        print(
+            f"[DRY-RUN] 将同步 {result.slug} -> {result.target_file} "
+            f"({result.target_bytes} B -> {result.source_bytes} B)"
+        )
+    else:
+        print(
+            f"[SYNCED] {result.slug} -> {result.target_file} "
+            f"({result.source_bytes} B, sha256={result.source_sha256[:12]})"
+        )
+    return 0
+
+
+def cmd_import_manifest(args: argparse.Namespace) -> int:
+    manifest_path = Path(args.manifest).resolve()
+    if not manifest_path.is_file():
+        print(f"未找到清单文件：{manifest_path}", file=sys.stderr)
+        return 1
+
+    data = json.loads(manifest_path.read_text(encoding="utf-8"))
+    books = data.get("books") or []
+    base_dir = manifest_path.parent
+    out_root = Path(args.out_root).resolve()
+    out_root.mkdir(parents=True, exist_ok=True)
+
+    imported = 0
+    skipped = 0
+    for entry in books:
+        status = str(entry.get("status", ""))
+        title = str(entry.get("current_title") or entry.get("open_books_dir") or "未命名")
+        slug = entry.get("website_slug")
+        if args.only_published and status != "published":
+            print(f"[SKIP] 《{title}》status={status}（按安全边界跳过非公开书）")
+            skipped += 1
+            continue
+        if not slug:
+            print(f"[SKIP] 《{title}》缺少 website_slug")
+            skipped += 1
+            continue
+
+        rel_entry = str(entry.get("open_books_entry") or "")
+        src_path = (base_dir / rel_entry).resolve()
+        if not src_path.is_file():
+            print(f"[SKIP] 《{title}》未找到源文件：{src_path}", file=sys.stderr)
+            skipped += 1
+            continue
+
+        ns = argparse.Namespace(
+            source=str(src_path),
+            dir=str(out_root / slug),
+            title=title,
+            subtitle="",
+            author=args.author,
+            slug=slug,
+            site_base_url=args.site_base_url,
+            force=args.force,
+        )
+        rc = cmd_import(ns)
+        if rc == 0:
+            imported += 1
+        else:
+            skipped += 1
+
+    print(f"清单导入完成：成功 {imported} 本，跳过 {skipped} 本 -> {out_root}")
+    return 0
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(
+        prog="inkpress",
+        description="Inkpress（墨印）— 单源 Markdown 开源书籍多端出版与质检 CLI",
+    )
+    parser.add_argument("--version", action="version", version=f"inkpress {__version__}")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_init = sub.add_parser("init", help="初始化一本新的 Inkpress 书稿项目")
+    p_init.add_argument("dir", nargs="?", default=".", help="目标目录")
+    p_init.add_argument("--title", default="未命名开源书", help="书名")
+    p_init.add_argument("--author", default="作者名", help="作者")
+    p_init.add_argument("--force", action="store_true", help="允许覆盖已有 book.yaml")
+    p_init.set_defaults(func=cmd_init)
+
+    p_imp = sub.add_parser("import", help="将单文件 Markdown 书稿按一级标题拆分为标准 Inkpress 项目")
+    p_imp.add_argument("source", help="源 Markdown 文件路径")
+    p_imp.add_argument("dir", help="输出书稿项目目录")
+    p_imp.add_argument("--title", default="", help="覆盖书名（默认自动提取）")
+    p_imp.add_argument("--subtitle", default="", help="副标题")
+    p_imp.add_argument("--author", default="黄昊", help="作者")
+    p_imp.add_argument("--slug", default="", help="书目 slug（默认取源文件名）")
+    p_imp.add_argument("--site-base-url", default="", help="根相对链接补全域名（如 https://www.huanghao.ink）")
+    p_imp.add_argument("--force", action="store_true", help="允许覆盖已有目录")
+    p_imp.set_defaults(func=cmd_import)
+
+    p_doc = sub.add_parser("doctor", help="检查本机排版引擎、字体与校验器环境")
+    p_doc.set_defaults(func=cmd_doctor)
+
+    p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接与证据门禁")
+    p_chk.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_chk.set_defaults(func=cmd_check)
+
+    p_bld = sub.add_parser("build", help="一键输出 PDF / EPUB 3 / Web / Audio 与出版前体检报告")
+    p_bld.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_bld.add_argument("--theme", help="覆盖装帧主题（如 editorial-a5, clean-sans）")
+    p_bld.add_argument("--paper", help="覆盖纸型（a5, 6x9, b6）")
+    p_bld.add_argument("--targets", help="指定目标，逗号分隔（pdf,epub,web,audio）")
+    p_bld.add_argument("--allow-errors", action="store_true", help="前置门禁报错时仍继续构建用于预览")
+    p_bld.set_defaults(func=cmd_build)
+
+    p_sync = sub.add_parser("sync-site", help="将已构建的 huanghao 协议包同步至主站目录")
+    p_sync.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_sync.add_argument("--site-root", required=True, help="目标主站根目录（如 ~/Developer/codex-workspace/website）")
+    p_sync.add_argument("--dry-run", action="store_true", help="仅预检差异，不写入文件")
+    p_sync.set_defaults(func=cmd_sync_site)
+
+    p_iman = sub.add_parser("import-manifest", help="从 open-books 的 books-manifest.json 批量导入公开书")
+    p_iman.add_argument("manifest", help="books-manifest.json 路径")
+    p_iman.add_argument("--out-root", required=True, help="批量导出书稿项目的根目录")
+    p_iman.add_argument("--author", default="黄昊", help="默认作者")
+    p_iman.add_argument("--site-base-url", default="https://www.huanghao.ink", help="根相对链接补全域名")
+    p_iman.add_argument("--only-published", action="store_true", default=True, help="仅导入 status=published 的公开书（默认开启）")
+    p_iman.add_argument("--force", action="store_true", help="覆盖已有书稿目录")
+    p_iman.set_defaults(func=cmd_import_manifest)
+
+    args = parser.parse_args(argv)
+    return int(args.func(args))
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

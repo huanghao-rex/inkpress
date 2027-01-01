@@ -1,0 +1,24 @@
+:root {
+  --bg: #faf8f4;
+  --surface: #f2ede4;
+  --ink: #1c1b19;
+  --muted: #66615a;
+  --accent: #9e2a2b;
+  --border: #e2dbd0;
+}
+:root[data-mode="sepia"] {
+  --bg: #f4ecd8;
+  --surface: #ebe1c9;
+  --ink: #2b241b;
+  --muted: #6e5f4b;
+  --accent: #8c2f25;
+  --border: #dcd0b4;
+}
+:root[data-mode="dark"] {
+  --bg: #161615;
+  --surface: #201f1d;
+  --ink: #e8e3da;
+  --muted: #9e978d;
+  --accent: #d96b62;
+  --border: #2f2d2a;
+}

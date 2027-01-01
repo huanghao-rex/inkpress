@@ -1,0 +1,58 @@
+name: Build & Verify Open Book
+
+on:
+  push:
+    branches: [main]
+    tags: ["v*"]
+  pull_request:
+  workflow_dispatch:
+    inputs:
+      book_dir:
+        description: "Book directory containing book.yaml"
+        required: false
+        default: "examples/xian-dao-xian-chang"
+
+jobs:
+  build-and-verify:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Set up uv & Python 3.12
+        uses: astral-sh/setup-uv@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install Typst
+        uses: typst-community/setup-typst@v4
+        with:
+          typst-version: "0.15.1"
+
+      - name: Install Pandoc, CJK Fonts & Official EPUBCheck
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y pandoc fonts-noto-cjk epubcheck
+
+      - name: Sync Inkpress dependencies
+        run: uv sync --extra dev
+
+      - name: Run unit tests
+        run: uv run pytest
+
+      - name: Build book and run preflight/postflight gates
+        env:
+          BOOK_DIR: ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}
+        run: |
+          uv run inkpress doctor || true
+          uv run inkpress build "$BOOK_DIR"
+
+      - name: Upload built book & preflight report
+        uses: actions/upload-artifact@v4
+        with:
+          name: inkpress-book-artifacts
+          path: |
+            ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}/build/*.pdf
+            ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}/build/*.epub
+            ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}/build/web/**
+            ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}/build/preflight-report.*

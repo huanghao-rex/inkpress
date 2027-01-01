@@ -1,0 +1,130 @@
+"""Book configuration schema and loader (`book.yaml`)."""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+import yaml
+
+
+@dataclass
+class CheckConfig:
+    discipline: bool = True
+    links: bool = True
+    evidence: bool = True
+    epubcheck: bool = True
+    pdf_fonts: bool = True
+    strict: bool = False
+    forbidden_words: list[str] = field(default_factory=list)
+
+
+@dataclass
+class BookConfig:
+    root: Path
+    title: str
+    author: str
+    subtitle: str = ""
+    publisher: str = "Inkpress Open Books"
+    version: str = "v1.0"
+    date: str = ""
+    lang: str = "zh-CN"
+    slug: str = "book"
+    isbn: str = ""
+    description: str = ""
+    license: str = "CC BY-NC-SA 4.0"
+    site_base_url: str = ""
+    cover: str | None = None
+    theme: str = "editorial-a5"
+    paper: str = "a5"
+    pad_even_pages: bool = True
+    chapters: list[str] = field(default_factory=list)
+    targets: list[str] = field(default_factory=lambda: ["pdf", "epub", "web"])
+    web_mode: str = "both"  # "huanghao" | "standalone" | "both"
+    checks: CheckConfig = field(default_factory=CheckConfig)
+    plugins: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def build_dir(self) -> Path:
+        return self.root / "build"
+
+    @property
+    def assets_dir(self) -> Path:
+        return self.root / "assets"
+
+    @property
+    def evidence_dir(self) -> Path:
+        return self.root / "evidence"
+
+
+def _discover_chapters(book_dir: Path) -> list[str]:
+    chapters_dir = book_dir / "chapters"
+    if not chapters_dir.is_dir():
+        return []
+    return [
+        str(p.relative_to(book_dir).as_posix())
+        for p in sorted(chapters_dir.glob("*.md"))
+        if p.is_file()
+    ]
+
+
+def load_book_config(book_dir: Path) -> BookConfig:
+    book_dir = book_dir.resolve()
+    cfg_path = book_dir / "book.yaml"
+    if not cfg_path.is_file():
+        raise FileNotFoundError(f"未找到 book.yaml：{cfg_path}")
+
+    raw = yaml.safe_load(cfg_path.read_text(encoding="utf-8")) or {}
+    if not isinstance(raw, dict):
+        raise ValueError("book.yaml 根节点必须是 YAML 映射（key-value）")
+
+    title = str(raw.get("title", "")).strip()
+    author = str(raw.get("author", "")).strip()
+    if not title or not author:
+        raise ValueError("book.yaml 必须填写 title 和 author")
+
+    chapters = raw.get("chapters")
+    if not chapters:
+        chapters = _discover_chapters(book_dir)
+    elif not isinstance(chapters, list):
+        raise ValueError("book.yaml 中的 chapters 必须是文件路径列表")
+
+    checks_raw = raw.get("checks") or {}
+    checks = CheckConfig(
+        discipline=bool(checks_raw.get("discipline", True)),
+        links=bool(checks_raw.get("links", True)),
+        evidence=bool(checks_raw.get("evidence", True)),
+        epubcheck=bool(checks_raw.get("epubcheck", True)),
+        pdf_fonts=bool(checks_raw.get("pdf_fonts", True)),
+        strict=bool(checks_raw.get("strict", False)),
+        forbidden_words=[str(w) for w in (checks_raw.get("forbidden_words") or [])],
+    )
+
+    targets = raw.get("targets") or ["pdf", "epub", "web"]
+    slug = str(raw.get("slug") or book_dir.name).strip()
+
+    return BookConfig(
+        root=book_dir,
+        title=title,
+        subtitle=str(raw.get("subtitle", "")).strip(),
+        author=author,
+        publisher=str(raw.get("publisher", "Inkpress Open Books")).strip(),
+        version=str(raw.get("version", "v1.0")).strip(),
+        date=str(raw.get("date", "")).strip(),
+        lang=str(raw.get("lang", "zh-CN")).strip(),
+        slug=slug,
+        isbn=str(raw.get("isbn", "")).strip(),
+        description=str(raw.get("description", "")).strip(),
+        license=str(raw.get("license", "CC BY-NC-SA 4.0")).strip(),
+        site_base_url=str(raw.get("site_base_url", "")).strip().rstrip("/"),
+        cover=raw.get("cover"),
+        theme=str(raw.get("theme", "editorial-a5")).strip(),
+        paper=str(raw.get("paper", "a5")).strip().lower(),
+        pad_even_pages=bool(raw.get("pad_even_pages", True)),
+        chapters=[str(c) for c in chapters],
+        targets=[str(t).lower() for t in targets],
+        web_mode=str(raw.get("web_mode", "both")).strip().lower(),
+        checks=checks,
+        plugins=dict(raw.get("plugins") or {}),
+    )

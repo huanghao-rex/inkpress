@@ -1,0 +1,23 @@
+title: "墨印示例书"
+subtitle: "一本从干净 Markdown 出发的开源书"
+author: "Inkpress"
+publisher: "Inkpress Open Books"
+version: "v0.1"
+date: "2027-01-01"
+lang: "zh-CN"
+slug: "minimal-book"
+license: "CC BY-NC-SA 4.0"
+theme: "editorial-a5"
+paper: "a5"
+web_mode: "both"
+targets:
+  - pdf
+  - epub
+  - web
+checks:
+  discipline: true
+  links: true
+  evidence: true
+  epubcheck: true
+  pdf_fonts: true
+  strict: false

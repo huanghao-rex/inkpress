@@ -1,0 +1,44 @@
+[build-system]
+requires = ["hatchling>=1.25.0"]
+build-backend = "hatchling.build"
+
+[project]
+name = "inkpress"
+version = "0.2.0"
+description = "墨印 Inkpress — Clean single-source Markdown to print-ready Chinese PDF (Typst), EPUB 3 (Pandoc + EPUBCheck), and static Web book publishing CLI with preflight quality gates."
+readme = "README.md"
+license = { text = "MIT" }
+requires-python = ">=3.11"
+authors = [
+  { name = "黄昊 Rex", email = "rex@huanghao.ink" }
+]
+keywords = ["markdown", "publishing", "typst", "epub", "chinese-typography", "book", "cli"]
+classifiers = [
+  "Development Status :: 3 - Alpha",
+  "Intended Audience :: End Users/Desktop",
+  "License :: OSI Approved :: MIT License",
+  "Programming Language :: Python :: 3.11",
+  "Programming Language :: Python :: 3.12",
+  "Topic :: Text Processing :: Markup :: Markdown",
+]
+dependencies = [
+  "pyyaml>=6.0.2",
+  "pypdf>=5.0.0",
+  "markdown-it-py>=3.0.0",
+  "mdit-py-plugins>=0.4.2",
+  "pillow>=10.4.0",
+]
+
+[project.optional-dependencies]
+dev = [
+  "pytest>=8.3.0",
+]
+
+[project.scripts]
+inkpress = "inkpress.cli:main"
+
+[tool.hatch.build.targets.wheel]
+packages = ["src/inkpress"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
