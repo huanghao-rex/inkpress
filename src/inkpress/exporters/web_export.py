@@ -21,6 +21,7 @@ from inkpress.exporters.cover import (
     export_share_card,
 )
 from inkpress.exporters.cover_wrap import calculate_spine_mm
+from inkpress.webfonts import build_web_font_bundle
 
 
 def _resolve_spine_and_pages(book: AssembledBook) -> tuple[float | None, int | None, dict[str, Any] | None]:
@@ -209,6 +210,15 @@ def _export_standalone_html(book: AssembledBook, *, suite: dict[str, Path] | Non
 
     subtitle_html = f"<p class=\"book-head-sub\">{html.escape(cfg.subtitle)}</p>" if cfg.subtitle else ""
 
+    webfont_css = ""
+    webfont_notice = ""
+    if cfg.web_embed_fonts:
+        wf_bundle = build_web_font_bundle(book, dest_assets / "fonts")
+        if wf_bundle.get("enabled") and wf_bundle.get("css"):
+            webfont_css = wf_bundle["css"] + "\n"
+            if wf_bundle.get("licenses"):
+                webfont_notice = ' · 内嵌字体遵循 <a href="assets/fonts/licenses/">SIL OFL 1.1</a>'
+
     page_html = f"""<!doctype html>
 <html lang="{html.escape(cfg.lang)}" data-mode="light" data-size="md">
 <head>
@@ -217,7 +227,7 @@ def _export_standalone_html(book: AssembledBook, *, suite: dict[str, Path] | Non
   <meta name="inkpress-manuscript-sha256" content="{html.escape(book.manuscript_sha256)}">
   <title>{html.escape(cfg.title)} — {html.escape(cfg.author)}</title>
   <style>
-{theme_vars}
+{webfont_css}{theme_vars}
 * {{ box-sizing: border-box; }}
 html {{ scroll-behavior: smooth; }}
 html[data-size="sm"] main {{ font-size: 0.94rem; }}
@@ -237,7 +247,7 @@ body {{
   margin: 0;
   background: var(--bg);
   color: var(--ink);
-  font-family: "Noto Serif CJK SC", "Songti SC", Georgia, serif;
+  font-family: "Noto Serif CJK SC", "Source Serif 4", serif;
   line-height: 1.82;
   display: grid;
   grid-template-columns: 292px minmax(0, 1fr);
@@ -251,7 +261,7 @@ aside {{
   padding: 28px 22px;
   background: var(--surface);
   border-right: 1px solid var(--border);
-  font-family: -apple-system, "PingFang SC", sans-serif;
+  font-family: "Inter", "Noto Sans CJK SC", sans-serif;
 }}
 .aside-top {{ display: flex; align-items: flex-start; justify-content: space-between; gap: 8px; }}
 .brand {{ font-size: 1.05rem; font-weight: 700; margin: 0 0 4px; }}
@@ -482,11 +492,11 @@ table {{ width: 100%; border-collapse: collapse; margin: 1.3em 0; font-size: 0.9
 th, td {{ padding: 8px 10px; border-top: 1px solid var(--border); border-bottom: 1px solid var(--border); text-align: left; vertical-align: top; }}
 th {{ background: var(--surface); font-weight: 700; }}
 img {{ max-width: 100%; height: auto; border-radius: 4px; }}
-code {{ font-family: "LXGW WenKai Mono", Menlo, monospace; font-size: 0.88em; background: var(--surface); padding: 1px 4px; border-radius: 3px; }}
+code {{ font-family: "JetBrains Mono", "LXGW WenKai Mono Lite", monospace; font-size: 0.88em; background: var(--surface); padding: 1px 4px; border-radius: 3px; }}
 pre {{ background: var(--surface); padding: 14px; border-radius: 6px; overflow-x: auto; }}
 pre code {{ background: transparent; padding: 0; }}
 a {{ color: var(--accent); }}
-footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); font-family: -apple-system, sans-serif; }}
+footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--border); font-size: 0.82rem; color: var(--muted); font-family: "Inter", "Noto Sans CJK SC", sans-serif; }}
 @media (max-width: 860px) {{
   body {{ grid-template-columns: 1fr; }}
   aside {{ position: sticky; top: 0; height: auto; z-index: 50; padding: 14px 18px; border-right: none; border-bottom: 1px solid var(--border); }}
@@ -545,7 +555,7 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
       </div>
     </header>
     {''.join(sections)}
-    <footer>由 Inkpress（墨印）单源构建 · 许可协议：{html.escape(cfg.license)} · 源稿指纹：{book.manuscript_sha256[:12]}</footer>
+    <footer>由 Inkpress（墨印）单源构建 · 许可协议：{html.escape(cfg.license)}{webfont_notice} · 源稿指纹：{book.manuscript_sha256[:12]}</footer>
   </main>
   <script>
     (function() {{

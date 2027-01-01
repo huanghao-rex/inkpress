@@ -29,13 +29,28 @@ jobs:
         with:
           typst-version: "0.15.1"
 
-      - name: Install Pandoc, CJK Fonts & Official EPUBCheck
+      - name: Install Pandoc & Official EPUBCheck
         run: |
           sudo apt-get update
-          sudo apt-get install -y pandoc fonts-noto-cjk epubcheck
+          sudo apt-get install -y pandoc epubcheck
 
       - name: Sync Inkpress dependencies
         run: uv sync --extra dev
+
+      - name: Cache Inkpress SIL OFL 1.1 fonts
+        uses: actions/cache@v4
+        with:
+          path: ~/.cache/inkpress/fonts
+          key: ${{ runner.os }}-inkpress-fonts-${{ hashFiles('src/inkpress/fonts_manifest.json') }}
+
+      - name: Resolve preset & sync verified open-source fonts
+        env:
+          BOOK_DIR: ${{ github.event.inputs.book_dir || 'examples/xian-dao-xian-chang' }}
+        run: |
+          FONT_PRESET=$(uv run python -c "from pathlib import Path; from inkpress.config import load_book_config; print(load_book_config(Path('$BOOK_DIR')).effective_font_preset)")
+          echo "Resolved font_preset: $FONT_PRESET"
+          uv run inkpress fonts sync --preset "$FONT_PRESET"
+          uv run inkpress fonts status "$BOOK_DIR" --preset "$FONT_PRESET"
 
       - name: Run unit tests
         run: uv run pytest

@@ -8,7 +8,7 @@ html {
 }
 
 body {
-  font-family: "Noto Serif CJK SC", "Songti SC", "Source Han Serif SC", Georgia, serif;
+  font-family: "Noto Serif CJK SC", "Source Serif 4", serif;
   line-height: 1.75;
   margin: 0 5%;
   text-align: justify;
@@ -46,7 +46,7 @@ blockquote {
   margin: 1.1em 0;
   padding: 0.4em 0.9em;
   border-left: 3px solid #9e2a2b;
-  font-family: "LXGW WenKai", "Kaiti SC", serif;
+  font-family: "LXGW WenKai Lite", "霞鶩文楷 輕便版", serif;
 }
 
 blockquote p {
@@ -82,7 +82,7 @@ th {
 }
 
 code {
-  font-family: "LXGW WenKai Mono", Menlo, monospace;
+  font-family: "JetBrains Mono", "LXGW WenKai Mono Lite", monospace;
   font-size: 0.88em;
 }
 

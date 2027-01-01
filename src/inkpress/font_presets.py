@@ -33,6 +33,8 @@ PRESET_TYPOGRAPHY: dict[str, dict[str, Any]] = {
         "sans_cjk": ("Noto Sans CJK SC", "Noto Serif CJK SC"),
         "kai_latin": "Source Serif 4",
         "kai_cjk": ("霞鶩文楷 輕便版", "LXGW WenKai Lite", "Noto Serif CJK SC"),
+        "quote_latin": "Source Serif 4",
+        "quote_cjk": ("霞鶩文楷 輕便版", "LXGW WenKai Lite", "Noto Serif CJK SC"),
         "emph_latin": "Source Serif 4",
         "mono_stack": ("JetBrains Mono", "霞鶩文楷等寬 輕便版", "LXGW WenKai Mono Lite", "Noto Sans CJK SC"),
         "display_latin": "Cormorant Garamond",
@@ -43,19 +45,21 @@ PRESET_TYPOGRAPHY: dict[str, dict[str, Any]] = {
         ),
     },
     "literary-warm": {
-        "label": "文艺温润仿宋（Literary Warm）",
+        "label": "文艺温润楷宋（Literary Warm）",
         "serif_latin": "Source Serif 4",
-        "serif_cjk": ("Zhuque Fangsong", "Zhuque Fangsong (technical preview)", "Noto Serif CJK SC"),
+        "serif_cjk": ("霞鶩文楷 輕便版", "LXGW WenKai Lite", "Noto Serif CJK SC"),
         "sans_latin": "Inter",
         "sans_cjk": ("Noto Sans CJK SC", "Noto Serif CJK SC"),
         "kai_latin": "Source Serif 4",
         "kai_cjk": ("霞鶩文楷 輕便版", "LXGW WenKai Lite", "Noto Serif CJK SC"),
+        "quote_latin": "Source Serif 4",
+        "quote_cjk": ("Noto Serif CJK SC",),
         "emph_latin": "Source Serif 4",
         "mono_stack": ("JetBrains Mono", "霞鶩文楷等寬 輕便版", "LXGW WenKai Mono Lite", "Noto Sans CJK SC"),
         "display_latin": "Cormorant Garamond",
-        "display_cjk": ("Noto Serif CJK SC",),
+        "display_cjk": ("Zhuque Fangsong", "Zhuque Fangsong (technical preview)", "Noto Serif CJK SC"),
         "colophon": (
-            "Zhuque Fangsong / Noto Serif CJK SC / LXGW WenKai Lite / "
+            "LXGW WenKai Lite / Zhuque Fangsong / Noto Serif CJK SC / Noto Sans CJK SC / "
             "Source Serif 4 / Inter / JetBrains Mono / Cormorant Garamond（全链路 SIL OFL 1.1）"
         ),
     },
@@ -67,12 +71,15 @@ PRESET_TYPOGRAPHY: dict[str, dict[str, Any]] = {
         "sans_cjk": ("Noto Sans CJK SC",),
         "kai_latin": "Inter",
         "kai_cjk": ("Noto Sans CJK SC",),
+        "quote_latin": "Inter",
+        "quote_cjk": ("Noto Sans CJK SC",),
         "emph_latin": "Inter",
         "mono_stack": ("JetBrains Mono", "霞鶩文楷等寬 輕便版", "LXGW WenKai Mono Lite", "Noto Sans CJK SC"),
-        "display_latin": "Inter",
-        "display_cjk": ("Noto Sans CJK SC",),
+        "display_latin": "Smiley Sans",
+        "display_cjk": ("得意黑", "Smiley Sans", "Inter", "Noto Sans CJK SC"),
         "colophon": (
-            "Noto Sans CJK SC / Inter / JetBrains Mono / LXGW WenKai Mono Lite（全链路 SIL OFL 1.1）"
+            "Noto Sans CJK SC / Inter / JetBrains Mono / LXGW WenKai Mono Lite / "
+            "Smiley Sans（仅封面主标）（全链路 SIL OFL 1.1）"
         ),
     },
 }
@@ -109,6 +116,7 @@ def render_typst_fonts_module(preset_name: str) -> str:
     serif_tuple = _typst_font_tuple(spec["serif_latin"], spec["serif_cjk"])
     sans_tuple = _typst_font_tuple(spec["sans_latin"], spec["sans_cjk"])
     kai_tuple = _typst_font_tuple(spec["kai_latin"], spec["kai_cjk"])
+    quote_tuple = _typst_font_tuple(spec["quote_latin"], spec["quote_cjk"])
     display_tuple = _typst_font_tuple(spec["display_latin"], spec["display_cjk"])
     mono_tuple = _typst_plain_tuple(spec["mono_stack"])
     emph_latin = spec["emph_latin"]
@@ -125,6 +133,8 @@ def render_typst_fonts_module(preset_name: str) -> str:
 
 #let kai-fonts = {kai_tuple}
 
+#let quote-fonts = {quote_tuple}
+
 #let mono-fonts = {mono_tuple}
 
 #let display-fonts = {display_tuple}
@@ -133,7 +143,7 @@ def render_typst_fonts_module(preset_name: str) -> str:
 
 #let font-colophon = "{colophon}"
 
-// Bilingual emphasis: CJK uses Kai upright, Latin runs use true Italic serif/sans
+// Bilingual emphasis: CJK uses Kai upright (or preset sans), Latin runs use true Italic
 #let apply-bilingual-emph(body) = {{
   show emph: it => {{
     set text(font: kai-fonts)

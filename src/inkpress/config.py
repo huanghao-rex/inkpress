@@ -17,6 +17,7 @@ VALID_BINDINGS = ("paperback", "hardcover")
 VALID_COVER_PATTERNS = ("none", "series-motif", "architectural-grid", "seal-frame")
 VALID_SPINE_ORIENTATIONS = ("auto", "zh-upright", "western-90")
 VALID_CONFIG_FONT_PRESETS = ("", *VALID_FONT_PRESETS)
+VALID_EPUB_EMBED_MODES = ("none", "accent", "full")
 
 
 @dataclass
@@ -61,6 +62,9 @@ class BookConfig:
     spine_orientation: str = "auto"  # "auto" | "zh-upright" | "western-90"
     # Phase 1 — single-source open-source font preset
     font_preset: str = ""  # "" (auto from theme) | "editorial-classic" | "literary-warm" | "modern-tech"
+    # Phase 2 — optional webfont/EPUB subsetting (off by default, zero breaking change)
+    web_embed_fonts: bool = False
+    epub_embed_fonts: str = "none"  # "none" | "accent" | "full"
     theme: str = "editorial-a5"
     paper: str = "a5"
     pad_even_pages: bool = True
@@ -161,6 +165,11 @@ def load_book_config(book_dir: Path) -> BookConfig:
         str(raw.get("font_preset", "")).strip().lower(),
         VALID_CONFIG_FONT_PRESETS,
     )
+    epub_embed_fonts = _validate_enum(
+        "epub_embed_fonts",
+        str(raw.get("epub_embed_fonts", "none")).strip().lower() or "none",
+        VALID_EPUB_EMBED_MODES,
+    )
 
     raw_title_lines = raw.get("cover_title_lines")
     if raw_title_lines is None:
@@ -222,6 +231,8 @@ def load_book_config(book_dir: Path) -> BookConfig:
         cover_pattern=cover_pattern,
         spine_orientation=spine_orientation,
         font_preset=font_preset,
+        web_embed_fonts=bool(raw.get("web_embed_fonts", False)),
+        epub_embed_fonts=epub_embed_fonts,
         theme=str(raw.get("theme", "editorial-a5")).strip(),
         paper=str(raw.get("paper", "a5")).strip().lower(),
         pad_even_pages=bool(raw.get("pad_even_pages", True)),

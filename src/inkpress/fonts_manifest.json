@@ -45,6 +45,26 @@
       ]
     },
     {
+      "id": "noto-sans-sc-regular",
+      "family": "Noto Sans CJK SC",
+      "typst_family": "Noto Sans CJK SC",
+      "filename": "NotoSansCJKsc-Regular.otf",
+      "archive_member": "",
+      "url": "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Regular.otf",
+      "sha256": "2c76254f6fc379fddfce0a7e84fb5385bb135d3e399294f6eeb6680d0365b74b",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "NotoSansCJKsc"
+      ],
+      "license_file": "licenses/NotoCJK-OFL.txt",
+      "role": "sans-body",
+      "presets": [
+        "modern-tech"
+      ]
+    },
+    {
       "id": "noto-sans-sc-medium",
       "family": "Noto Sans CJK SC",
       "typst_family": "Noto Sans CJK SC",
@@ -112,6 +132,32 @@
       "role": "kai-quote",
       "presets": [
         "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "lxgw-wenkai-lite-medium",
+      "family": "LXGW WenKai Lite",
+      "typst_family": "霞鶩文楷 輕便版",
+      "filename": "LXGWWenKaiLite-Medium.ttf",
+      "archive_member": "",
+      "url": "https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Medium.ttf",
+      "sha256": "9282063131640c9558a102560cf6d6f8ecc4bb441e74f2bcff032ce4786238d0",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "霞鹜",
+        "霞鶩",
+        "落霞孤鹜",
+        "落霞孤鶩",
+        "LXGW"
+      ],
+      "ps_prefixes": [
+        "LXGWWenKaiLite"
+      ],
+      "license_file": "licenses/LXGWWenKai-OFL.txt",
+      "role": "kai-medium",
+      "presets": [
         "literary-warm"
       ]
     },
@@ -360,6 +406,29 @@
       "role": "fangsong-editorial",
       "presets": [
         "literary-warm"
+      ]
+    },
+    {
+      "id": "smiley-sans-oblique",
+      "family": "Smiley Sans",
+      "typst_family": "Smiley Sans",
+      "filename": "SmileySans-Oblique.otf",
+      "archive_member": "SmileySans-Oblique.otf",
+      "url": "https://github.com/atelier-anchor/smiley-sans/releases/download/v2.0.1/smiley-sans-v2.0.1.zip",
+      "sha256": "139b5dcbe70d6d52de85a62d148784c6af4bd161e38fdb62ba0c1e7e5065fca6",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "Smiley",
+        "得意黑"
+      ],
+      "ps_prefixes": [
+        "SmileySans"
+      ],
+      "license_file": "licenses/SmileySans-OFL.txt",
+      "role": "display-cover-only",
+      "presets": [
+        "modern-tech"
       ]
     }
   ]

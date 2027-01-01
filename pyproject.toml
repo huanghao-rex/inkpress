@@ -33,6 +33,10 @@ dependencies = [
 dev = [
   "pytest>=8.3.0",
 ]
+webfonts = [
+  "fonttools>=4.53.0",
+  "brotli>=1.1.0",
+]
 
 [project.scripts]
 inkpress = "inkpress.cli:main"

@@ -6,6 +6,7 @@
   serif-fonts,
   sans-fonts,
   kai-fonts,
+  quote-fonts,
   mono-fonts,
   display-fonts,
   emph-latin-font,
@@ -231,7 +232,7 @@
       fill: rgb("#FAF8F4"),
     )[
       #set par(first-line-indent: 0pt, leading: 0.72em)
-      #set text(font: kai-fonts, size: 9pt, fill: rgb("#3E3B36"))
+      #set text(font: quote-fonts, size: 9pt, fill: rgb("#3E3B36"))
       #it.body
     ]
   }

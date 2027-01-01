@@ -1,5 +1,5 @@
 body {
-  font-family: "PingFang SC", "Noto Sans CJK SC", -apple-system, sans-serif;
+  font-family: "Inter", "Noto Sans CJK SC", sans-serif;
   line-height: 1.72;
   margin: 0 5%;
 }
@@ -7,5 +7,6 @@ h1 { font-size: 1.55em; margin: 2em 0 0.9em 0; page-break-before: always; }
 h2 { font-size: 1.2em; margin: 1.6em 0 0.6em 0; }
 p { margin: 0 0 0.95em 0; }
 blockquote { margin: 1em 0; padding: 0.4em 0.9em; border-left: 3px solid #1d4ed8; }
+code { font-family: "JetBrains Mono", "LXGW WenKai Mono Lite", monospace; font-size: 0.88em; }
 table { width: 100%; border-collapse: collapse; margin: 1em 0; font-size: 0.9em; }
 th, td { padding: 0.45em 0.55em; border: 1px solid #cbd5e1; text-align: left; }

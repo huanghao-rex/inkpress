@@ -11,3 +11,4 @@
 | `JetBrainsMono-OFL.txt` | JetBrains Mono | The JetBrains Mono Project Authors；RFN：**无（None）** | `v2.304` |
 | `Cormorant-OFL.txt` | Cormorant Garamond | The Cormorant Project Authors；RFN：**无（None）** | `v4.002` |
 | `ZhuqueFangsong-OFL.txt` | Zhuque Fangsong | Zhejiang JadeFoci Technology Co. LTD（璇玑造字）；RFN：**无（None）** | `v0.212` |
+| `SmileySans-OFL.txt` | Smiley Sans（得意黑） | atelierAnchor；RFN：`Smiley`、`得意黑`（仅封面展示） | `v2.0.1` |

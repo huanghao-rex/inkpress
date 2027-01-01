@@ -11,6 +11,7 @@ import yaml
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
 from inkpress.exporters.cover import ensure_cover_image
+from inkpress.webfonts import build_epub_font_bundle, inject_epub_bundle_files
 
 
 def export_epub(book: AssembledBook) -> Path:
@@ -33,6 +34,19 @@ def export_epub(book: AssembledBook) -> Path:
         resolve_root_relative_links(book.manuscript_md, cfg.site_base_url),
         encoding="utf-8",
     )
+
+    css_to_use = epub_css
+    bundle: dict = {"enabled": False, "fonts": [], "css": "", "extra_zip_files": {}}
+    if cfg.epub_embed_fonts in ("accent", "full"):
+        bundle = build_epub_font_bundle(book, work_dir, mode=cfg.epub_embed_fonts)
+        if bundle.get("enabled") and bundle.get("css"):
+            combined_css = work_dir / "epub-combined.css"
+            base_css = epub_css.read_text(encoding="utf-8")
+            combined_css.write_text(
+                f"{bundle['css']}\n\n{base_css}",
+                encoding="utf-8",
+            )
+            css_to_use = combined_css
 
     meta = {
         "title": cfg.title,
@@ -61,17 +75,23 @@ def export_epub(book: AssembledBook) -> Path:
         "--from=gfm+footnotes",
         "--to=epub3",
         f"--metadata-file={meta_path}",
-        f"--css={epub_css}",
+        f"--css={css_to_use}",
         f"--epub-cover-image={cover_path}",
         "--toc",
         "--toc-depth=2",
         "--split-level=1",
         f"--resource-path={cfg.root}:{cfg.assets_dir}",
-        "-o",
-        str(out_epub),
     ]
+    if bundle.get("enabled"):
+        for font_path in bundle.get("fonts", []):
+            cmd.append(f"--epub-embed-font={font_path}")
+    cmd.extend(["-o", str(out_epub)])
+
     proc = subprocess.run(cmd, capture_output=True, text=True)
     if proc.returncode != 0:
         raise RuntimeError(f"Pandoc 生成 EPUB 3 失败：{proc.stderr.strip()}")
+
+    if bundle.get("enabled") and bundle.get("extra_zip_files"):
+        inject_epub_bundle_files(out_epub, bundle["extra_zip_files"])
 
     return out_epub
