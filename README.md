@@ -9,14 +9,14 @@
 
 写一本严肃非虚构书或开源书时，最消耗精力的往往不是写作，而是把同一份 Markdown 变成多套体面的成品：
 
-1. **印刷级 PDF & 印刷通封（v0.4）**：中文字体真实多字重（告别发糊伪粗体）、A5 / 6×9 / B6 纸型、奇偶镜像装订边距、跑动页眉、精确目录页码、字体完整嵌入；支持可选满出血 PDF 封面页（`pdf_cover: true`）与一键生成带精确书脊、四边出血、裁切线、折痕线与封底 ISBN 留白框的印刷通封 PDF（`inkpress cover-wrap`）。
-2. **出版级矢量封面系统（v0.4）**：内置三套 Typst 矢量封面风格（`editorial` 出版明体 / `swiss-grid` 瑞士网格 / `bold-nonfiction` 大字报非虚构），自动生成 ~1200×1800px 2:3 竖版封面并全端复用于 EPUB、Web 单页阅读器、PDF 与印刷通封；无 Typst 环境时优雅回退至 Pillow 封面。
-3. **标准 EPUB 3**：干净语义、深浅色自适应、通过 **EPUBCheck 0 Error** 校验，直接可进 Apple Books / Kindle / 微信读书。
-4. **静态网页书**：既支持直连个人站（如 `huanghao.ink` 的 `content/library/<slug>.md` + `manifest.json` 协议），也支持生成零外部依赖的单页静态阅读器（纸白 / 护眼 / 夜间模式 + 封面书影展示 + 快捷键 `/` 全文搜索与按章分组高亮）。
-5. **出版前门禁（Preflight Gate）**：自动拦截未决占位符（`[TBD]` / `[待核实]`）、提示过冲词、核查本地图片与相对链接、核查 `evidence/` 源卡引文一致性、校验全书术语一致性（`checks/glossary.yaml`）、出版结构（标题跳级 / 空章节 / 孤立脚注）以及自定义封面分辨率与宽高比硬门禁（`checks.cover`）。
+1. **印刷级 PDF & 印刷通封（v0.4–v0.5）**：中文字体真实多字重（告别发糊伪粗体）、A5 / 6×9 / B6 纸型、奇偶镜像装订边距、跑动页眉、精确目录页码、全链路 SIL OFL 1.1 开源字体完整嵌入；支持可选满出血 PDF 封面页（`pdf_cover: true`）与一键生成带精确书脊、四边出血、裁切线、折痕线与封底 ISBN 留白框的印刷通封 PDF（`inkpress cover-wrap`）。
+2. **出版级矢量封面系统（v0.4–v0.5）**：内置三套 Typst 矢量封面风格（`editorial` 出版明体 / `swiss-grid` 瑞士网格 / `bold-nonfiction` 大字报非虚构），自动生成 1600×2400px 2:3 竖版封面并全端复用于 EPUB、Web 单页阅读器、PDF 与印刷通封；无 Typst 环境时优雅回退至 Pillow 封面。
+3. **标准 EPUB 3**：干净语义、深浅色自适应、通过 **EPUBCheck 0 Error** 校验，直接可进 Apple Books / Kindle / 微信读书；可选通过 `inkpress[webfonts]` 按书子集化内嵌字体。
+4. **静态网页书**：既支持直连个人站（如 `huanghao.ink` 的 `content/library/<slug>.md` + `manifest.json` 协议），也支持生成零外部依赖的单页静态阅读器（纸白 / 护眼 / 夜间模式 + 封面书影展示 + 快捷键 `/` 全文搜索与按章分组高亮）；可选自动生成单书 WOFF2 子集与 `@font-face`。
+5. **出版前门禁（Preflight Gate）**：自动拦截未决占位符（`[TBD]` / `[待核实]`）、提示过冲词、核查本地图片与相对链接、核查 `evidence/` 源卡引文一致性、校验全书术语一致性（`checks/glossary.yaml`）、出版结构（标题跳级 / 空章节 / 孤立脚注）、自定义封面分辨率与宽高比硬门禁（`checks.cover`），以及 PDF 字体正向白名单校验（`PDF-FONT-ALLOWLIST`）。
 6. **出版级有声书封装**：支持 `checks/pronunciation.yaml` 口播发音映射、按章 SHA-256 断点续跑，以及 `ffmpeg` 单文件 `.m4b` 响度归一化与毫秒级章节书签封装。
 
-**依赖极轻**：无需 4GB+ 的 TeXLive，无需 300MB+ 的 Headless Chromium。只要 `typst` + `pandoc` + 开源中文字体（思源宋体 / 霞鹜文楷），冷启动不到 0.2 秒，整本书秒级编译。
+**依赖极轻**：无需 4GB+ 的 TeXLive，无需 300MB+ 的 Headless Chromium。只要 `typst` + `pandoc` + 一条 `inkpress fonts sync` 拉取的开源字体缓存，冷启动不到 0.2 秒，整本书秒级编译。
 
 ---
 
@@ -26,21 +26,28 @@
 
 ```bash
 brew install typst pandoc
-brew install --cask font-noto-serif-cjk-sc font-lxgw-wenkai
 # 可选：安装官方 W3C EPUBCheck（未安装时本地自动回退免 Java 的 epubcheck-ts，CI 强制跑官方版）
 brew install epubcheck
 # 可选：仅在封装单文件 .m4b 有声书时需要
 brew install ffmpeg
 ```
 
-### 2. 安装并运行 Inkpress
+> 无需再通过 Homebrew 手动安装系统字体；开源字体统一由 `inkpress fonts sync --preset <name>` 按需拉取并做 SHA-256 校验缓存至 `~/.cache/inkpress/fonts`。
+
+### 2. 安装并同步开源字体预设
 
 ```bash
 git clone https://github.com/huanghao-rex/inkpress.git
 cd inkpress
 uv sync
 
-# 检查本机排版与校验环境
+# 按需同步开源字体预设（零字体二进制入 Git，仅拉取当前预设所需文件）
+uv run inkpress fonts sync --preset editorial-classic
+
+# 可选：启用 Web WOFF2 / EPUB 子集化内嵌（不安装时核心构建零影响、优雅降级）
+# uv sync --extra webfonts
+
+# 检查本机排版、字体预设与校验环境
 uv run inkpress doctor
 
 # 试跑内置示例书
@@ -63,7 +70,7 @@ uv run inkpress import existing-book.md my-book --author "你的名字" --site-b
 uv run inkpress import-manifest /path/to/open-books/books-manifest.json --out-root ./books-workspace
 
 uv run inkpress check my-book
-uv run inkpress build my-book --theme editorial-a5 --paper a5 --cover-style editorial --targets pdf,epub,web,audio,cover-wrap
+uv run inkpress build my-book --theme editorial-a5 --font-preset editorial-classic --paper a5 --cover-style editorial --targets pdf,epub,web,audio,cover-wrap
 
 # 单独生成或调优印刷通封 PDF（自动读取内文 PDF 页数计算书脊，也可用 --pages 手动指定）
 uv run inkpress cover-wrap my-book --paper-gsm 80 --bleed-mm 3.0 --cover-style bold-nonfiction
@@ -79,6 +86,11 @@ uv run inkpress sync-site my-book --site-root /path/to/website --dry-run
 
 ---
 
+## v0.5 封面合成、开源字体预设与可选 WebFonts
+
+### 1. 两阶段真实字体封面合成（`book.yaml`）
+
+```yaml
 cover_artwork: "assets/cover-artwork.png"   # 纯无字插画/摄影底图；开启两阶段真实字体合成
 cover_title_lines: ["先到", "现场"]          # 手动断行（Preflight 自动核验与 title 字符一致）
 cover_scrim: "auto"                         # auto（Pillow 亮度采样 >= 4.5:1）| light | dark | none
@@ -111,15 +123,42 @@ uv run inkpress cover-wrap my-book --binding hardcover --pages 180
 
 ### 3. 离线开源字体管理（`inkpress fonts`）
 
-```bash
-# 查看 3 层离线字体解析状态（项目 fonts/ -> ~/.cache/inkpress/fonts -> 系统字体；零网络请求）
-uv run inkpress fonts status
+仓库内置单源 19 项 **SIL OFL 1.1** 字体清单（零字体二进制入 Git，全部 64 位 SHA-256 锁定），并在 `src/inkpress/licenses/` 随包附带 8 份官方 `OFL.txt` 许可文本。内置三套开箱出版预设：
 
-# 仅在需要时显式同步 SIL OFL 1.1 开源字体到本地缓存（含 SFNT 文件头 + SHA-256 锁文件校验与原子落盘）
-uv run inkpress fonts sync
+| 预设名 (`font_preset`) | 适用题材与默认主题 | 字体搭配 |
+| --- | --- | --- |
+| `editorial-classic` | 非虚构经典（`editorial-a5` 默认） | `Noto Serif CJK SC` + `Source Serif 4`（含真 Italic）+ `LXGW WenKai Lite` + `Inter` + `JetBrains Mono` + `Cormorant Garamond` |
+| `literary-warm` | 温润文学（楷正宋引） | `LXGW WenKai Lite` 正文 + `Zhuque Fangsong` 扉页/主标 + `Noto Serif CJK SC` 引语 |
+| `modern-tech` | 现代科技（`clean-sans` 默认） | `Noto Sans CJK SC` + `Inter` + `JetBrains Mono` + `Smiley Sans`（得意黑，仅限封面主标，不进入正文栈） |
+
+在 `book.yaml` 中配置字体预设与可选子集化内嵌：
+
+```yaml
+font_preset: "editorial-classic"  # editorial-classic | literary-warm | modern-tech
+web_embed_fonts: false            # 设为 true 时为单页静态阅读器生成单书 WOFF2 子集与 @font-face
+epub_embed_fonts: "none"          # none | accent（仅标题/强调/代码）| full（全书子集）
 ```
 
-`inkpress build` 与 `inkpress cover-wrap` 严格离线运行，自动将解析到的本地字体目录以 `--font-path` 注入 Typst。
+常用字体管理命令：
+
+```bash
+# 查看当前预设的 3 层离线字体解析状态（项目 fonts/ -> ~/.cache/inkpress/fonts -> 校验结果；零网络请求）
+uv run inkpress fonts status --preset editorial-classic
+
+# 显式同步指定预设的 SIL OFL 1.1 字体到本地缓存（含 SFNT 文件头 + SHA-256 锁定校验与原子落盘）
+uv run inkpress fonts sync --preset editorial-classic
+uv run inkpress fonts sync --preset literary-warm
+uv run inkpress fonts sync --preset modern-tech
+```
+
+**编译硬隔离与正向白名单门禁**：
+- `inkpress build` 与 `inkpress cover-wrap` 默认对 Typst 附加 `--ignore-system-fonts`，并通过 `--font-path` 仅注入已校验的本地开源字体目录，彻底切断 macOS/Windows 闭源系统字体渗入；
+- `postflight.py` 强制执行 `PDF-FONT-ALLOWLIST` 正向白名单校验，任何未登记字体均直接报 `ERROR [PDF-FONT-UNVERIFIED]`。
+
+**可选依赖 `inkpress[webfonts]`（`fonttools` + `brotli`）实测参考**（以《先到现场》为例）：
+- 安装方式：`uv sync --extra webfonts`（核心安装保持零重依赖；未安装时 PDF/EPUB/Web 构建不受影响并优雅降级）；
+- `web_embed_fonts: true`：自动生成 15 个单书 WOFF2 子集（总计 **1.75 MB**，相对 95 MB 完整缓存缩小 98%+，例如 `NotoSerifCJKsc-Regular.woff2` 仅 `352.9 KB`、`LXGWWenKaiLite-Regular.woff2` 仅 `201.3 KB`），复制 6 份 `OFL.txt` 至 `assets/fonts/licenses/`，并注入 `font-display: swap` 的 `@font-face`；
+- `epub_embed_fonts: accent`：产出 **1.14 MB** 含 6 个强调/标题/代码子集字体的 EPUB 3，自动写入 `EPUB/licenses/*-OFL.txt` 与 `META-INF/com.apple.ibooks.display-options.xml`，通过 **EPUBCheck 0 Error** 校验。
 
 ### 4. 主站封面与社媒图协同同步（`inkpress sync-site --with-covers`）
 
@@ -129,6 +168,7 @@ uv run inkpress sync-site my-book --site-root /path/to/website --with-covers --d
 
 # 确认无误后正式写入
 uv run inkpress sync-site my-book --site-root /path/to/website --with-covers
+```
 
 ---
 
@@ -184,7 +224,7 @@ regex_replacements:
 
 ```text
 my-book/
-├── book.yaml          # 书名、作者、版本、纸型、主题、封面风格、目标格式、门禁开关
+├── book.yaml          # 书名、作者、版本、纸型、主题、字体预设、封面风格、目标格式、门禁开关
 ├── chapters/          # 唯一内容真源（纯干净 Markdown）
 │   ├── 00-preface.md
 │   └── 01-chapter.md
@@ -200,8 +240,8 @@ my-book/
 ## 内置主题与扩展槽位
 
 - **内置排版主题**：
-  - `editorial-a5`（默认）：出版明体纸书风（思源宋体 + 霞鹜文楷引文 + 奇偶镜像边距 + 三线表格）。
-  - `clean-sans`：现代非虚构清爽无衬线风。
+  - `editorial-a5`（默认，对应 `editorial-classic` 预设）：出版明体纸书风（思源宋体 + Source Serif 4 + 霞鹜文楷引文 + 奇偶镜像边距 + 三线表格）。
+  - `clean-sans`（对应 `modern-tech` 预设）：现代非虚构清爽无衬线风（Noto Sans CJK SC + Inter + JetBrains Mono）。
 - **内置矢量封面风格**：
   - `editorial`（默认）、`swiss-grid`、`bold-nonfiction`。
 - **内置与扩展插件（`book.yaml -> plugins`）**：
@@ -212,7 +252,7 @@ my-book/
 
 ## GitHub Actions 一键自动化出版
 
-仓库内置 [`.github/workflows/release-book.yml`](.github/workflows/release-book.yml)，配置好后推送 `v*` 标签即可在云端自动完成：安装 Typst + Pandoc + 思源宋体 + 官方 EPUBCheck → 跑全套门禁 → 输出 PDF / EPUB / Web 并上传构建产物。
+仓库内置 [`.github/workflows/release-book.yml`](.github/workflows/release-book.yml)，已移除 `apt-get install fonts-noto-cjk`，改为通过 `actions/cache@v4` 缓存 `~/.cache/inkpress/fonts` 并按书目预设执行 `inkpress fonts sync --preset`。推送 `v*` 标签即可在 `ubuntu-latest` 云端自动完成：安装 Typst + Pandoc + 官方 EPUBCheck → 同步校验开源字体 → 跑全套门禁与 `PDF-FONT-ALLOWLIST` → 输出 PDF / EPUB / Web 并上传构建产物（commit `b9ac3e8` 实测全绿耗时 1 分 38 秒）。
 
 ---
 
