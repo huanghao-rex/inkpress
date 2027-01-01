@@ -8,12 +8,15 @@ from typing import Any
 
 import yaml
 
+from inkpress.font_presets import VALID_FONT_PRESETS, resolve_font_preset
+
 VALID_COVER_STYLES = ("editorial", "swiss-grid", "bold-nonfiction")
 VALID_COVER_SCRIMS = ("auto", "light", "dark", "none")
 VALID_SERIES = ("", "learning", "admissions", "practice", "decisions")
 VALID_BINDINGS = ("paperback", "hardcover")
 VALID_COVER_PATTERNS = ("none", "series-motif", "architectural-grid", "seal-frame")
 VALID_SPINE_ORIENTATIONS = ("auto", "zh-upright", "western-90")
+VALID_CONFIG_FONT_PRESETS = ("", *VALID_FONT_PRESETS)
 
 
 @dataclass
@@ -56,6 +59,8 @@ class BookConfig:
     binding: str = "paperback"  # "paperback" | "hardcover"
     cover_pattern: str = "none"  # "none" | "series-motif" | "architectural-grid" | "seal-frame"
     spine_orientation: str = "auto"  # "auto" | "zh-upright" | "western-90"
+    # Phase 1 — single-source open-source font preset
+    font_preset: str = ""  # "" (auto from theme) | "editorial-classic" | "literary-warm" | "modern-tech"
     theme: str = "editorial-a5"
     paper: str = "a5"
     pad_even_pages: bool = True
@@ -64,6 +69,10 @@ class BookConfig:
     web_mode: str = "both"  # "huanghao" | "standalone" | "both"
     checks: CheckConfig = field(default_factory=CheckConfig)
     plugins: dict[str, Any] = field(default_factory=dict)
+
+    @property
+    def effective_font_preset(self) -> str:
+        return resolve_font_preset(self.theme, self.font_preset)
 
     @property
     def build_dir(self) -> Path:
@@ -147,6 +156,11 @@ def load_book_config(book_dir: Path) -> BookConfig:
         str(raw.get("spine_orientation", "auto")).strip().lower() or "auto",
         VALID_SPINE_ORIENTATIONS,
     )
+    font_preset = _validate_enum(
+        "font_preset",
+        str(raw.get("font_preset", "")).strip().lower(),
+        VALID_CONFIG_FONT_PRESETS,
+    )
 
     raw_title_lines = raw.get("cover_title_lines")
     if raw_title_lines is None:
@@ -207,6 +221,7 @@ def load_book_config(book_dir: Path) -> BookConfig:
         binding=binding,
         cover_pattern=cover_pattern,
         spine_orientation=spine_orientation,
+        font_preset=font_preset,
         theme=str(raw.get("theme", "editorial-a5")).strip(),
         paper=str(raw.get("paper", "a5")).strip().lower(),
         pad_even_pages=bool(raw.get("pad_even_pages", True)),

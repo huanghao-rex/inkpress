@@ -1,5 +1,17 @@
 // Inkpress (墨印) — editorial-a5 print theme (MIT License)
 // Clean Chinese non-fiction book typography for Typst 0.14+ / 0.15+
+// Single-source 100% SIL OFL 1.1 typography via auto-generated `fonts.typ`
+
+#import "fonts.typ": (
+  serif-fonts,
+  sans-fonts,
+  kai-fonts,
+  mono-fonts,
+  display-fonts,
+  emph-latin-font,
+  font-colophon,
+  apply-bilingual-emph,
+)
 
 #let inkpress-book(
   title: "",
@@ -23,29 +35,6 @@
     (width: 148mm, height: 210mm, inside: 21mm, outside: 15mm, top: 19mm, bottom: 19mm, size: 9.5pt)
   }
 
-  let serif-fonts = (
-    (name: "Georgia", covers: "latin-in-cjk"),
-    "Noto Serif CJK SC",
-    "Songti SC",
-  )
-  let sans-fonts = (
-    (name: "Helvetica Neue", covers: "latin-in-cjk"),
-    "PingFang SC",
-    "Noto Sans CJK SC",
-    "Noto Serif CJK SC",
-  )
-  let kai-fonts = (
-    (name: "Georgia", covers: "latin-in-cjk"),
-    "LXGW WenKai",
-    "Kaiti SC",
-    "Noto Serif CJK SC",
-  )
-  let mono-fonts = (
-    "LXGW WenKai Mono",
-    "Menlo",
-    "Noto Serif CJK SC",
-  )
-
   set document(title: title, author: author)
 
   set text(
@@ -64,9 +53,10 @@
     spacing: 0.82em,
   )
 
-  // Real bold weight via Noto Serif CJK SC Bold (no faux-bold)
+  // Real bold weight via Noto Serif CJK SC Bold / Source Serif 4 Bold (no faux-bold)
   show strong: set text(weight: "bold")
-  show emph: set text(font: kai-fonts)
+  // Bilingual emphasis: CJK renders in upright Kai (LXGW WenKai Lite); Latin runs render in true Italic
+  show: apply-bilingual-emph
 
   // Optional full-bleed PDF front cover page before the title page
   if cover-image != "" {
@@ -101,7 +91,7 @@
     #set par(first-line-indent: 0pt)
     #line(length: 2.2cm, stroke: 1.5pt + rgb("#9E2A2B"))
     #v(0.8cm)
-    #text(font: serif-fonts, weight: "bold", size: 24pt, tracking: 0.04em)[#title]
+    #text(font: display-fonts, weight: "bold", size: 24pt, tracking: 0.04em)[#title]
     #if subtitle != "" [
       #v(0.45cm)
       #text(font: kai-fonts, size: 12pt, fill: rgb("#4A4742"))[#subtitle]
@@ -112,7 +102,7 @@
   v(1fr)
   block(width: 100%)[
     #set par(first-line-indent: 0pt)
-    #text(font: sans-fonts, size: 8.5pt, fill: rgb("#6B665F"))[
+    #text(font: sans-fonts, size: 8.5pt, fill: rgb("#6B665F"), number-width: "tabular")[
       #if publisher != "" [#publisher]
       #if version != "" [ · #version]
       #if date != "" [ · #date]
@@ -131,15 +121,18 @@
     #if version != "" [版本：#version #if date != "" [（#date）] \ ]
     #if license != "" [许可协议：#license \ ]
     排版引擎：Inkpress（墨印）· Typst 印刷母版 \
-    字族配置：Noto Serif CJK SC / LXGW WenKai / Georgia
+    字族配置：#font-colophon
   ]
 
-  // Table of Contents (Roman numerals)
+  // Table of Contents (Roman numerals + tabular figures)
   pagebreak()
   counter(page).update(1)
   set page(
     numbering: "i",
-    footer: context align(center, text(size: 8pt, fill: rgb("#78736C"), counter(page).display("i"))),
+    footer: context align(
+      center,
+      text(font: sans-fonts, size: 8pt, fill: rgb("#78736C"), number-width: "tabular", counter(page).display("i")),
+    ),
   )
   block(above: 0.8cm, below: 0.9cm)[
     #set par(first-line-indent: 0pt)
@@ -149,6 +142,7 @@
   ]
   {
     set par(first-line-indent: 0pt)
+    set text(number-width: "tabular")
     show outline.entry.where(level: 1): it => {
       v(0.35em, weak: true)
       strong(it)
@@ -156,7 +150,7 @@
     outline(title: none, depth: 2, indent: 1.4em)
   }
 
-  // Main matter starts on odd (recto) page with running headers & mirror page numbers
+  // Main matter starts on odd (recto) page with running headers & mirror tabular page numbers
   pagebreak(to: "odd")
   counter(page).update(1)
 
@@ -188,7 +182,7 @@
         return none
       }
       let is-odd = calc.odd(counter(page).get().first())
-      set text(font: sans-fonts, size: 8pt, fill: rgb("#6B665F"))
+      set text(font: sans-fonts, size: 8pt, fill: rgb("#6B665F"), number-width: "tabular")
       if is-odd {
         align(right, counter(page).display("1"))
       } else {
@@ -226,7 +220,7 @@
     ]
   }
 
-  // Blockquotes: hairline left accent + WenKai
+  // Blockquotes: hairline left accent + WenKai Lite
   show quote: it => {
     block(
       width: 100%,
@@ -246,7 +240,7 @@
   set list(indent: 0.6em, body-indent: 0.5em, spacing: 0.55em)
   set enum(indent: 0.6em, body-indent: 0.5em, spacing: 0.55em)
 
-  // Clean booktabs tables
+  // Clean booktabs tables with tabular figures
   set table(
     align: left,
     inset: (x: 6pt, y: 5pt),
@@ -258,7 +252,7 @@
     ),
     fill: (x, y) => if y == 0 { rgb("#F5F1EA") } else { none },
   )
-  show table: set text(size: 8.5pt)
+  show table: set text(size: 8.5pt, number-width: "tabular")
   show table: set par(first-line-indent: 0pt, justify: false, leading: 0.62em)
   show table: set align(left)
 

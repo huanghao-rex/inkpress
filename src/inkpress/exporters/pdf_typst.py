@@ -9,6 +9,7 @@ from pathlib import Path
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
 from inkpress.exporters.cover import ensure_cover_image
+from inkpress.font_presets import render_typst_fonts_module
 from inkpress.fonts import typst_font_args
 
 
@@ -34,6 +35,10 @@ def export_pdf(book: AssembledBook) -> Path:
     work_dir.mkdir(parents=True, exist_ok=True)
 
     shutil.copy2(print_typ, work_dir / "theme.typ")
+    (work_dir / "fonts.typ").write_text(
+        render_typst_fonts_module(cfg.effective_font_preset),
+        encoding="utf-8",
+    )
 
     if cfg.assets_dir.is_dir():
         dest_assets = work_dir / "assets"
@@ -98,7 +103,13 @@ def export_pdf(book: AssembledBook) -> Path:
 
     out_pdf = cfg.build_dir / f"{cfg.slug}-{cfg.paper}.pdf"
     p_typst = subprocess.run(
-        [typst_bin, "compile", *typst_font_args(cfg.root), str(main_typ), str(out_pdf)],
+        [
+            typst_bin,
+            "compile",
+            *typst_font_args(cfg.root, ignore_system_fonts=True),
+            str(main_typ),
+            str(out_pdf),
+        ],
         capture_output=True,
         text=True,
     )

@@ -26,6 +26,7 @@ from inkpress.exporters.cover_wrap import export_cover_wrap
 from inkpress.exporters.epub_pandoc import export_epub
 from inkpress.exporters.pdf_typst import export_pdf
 from inkpress.exporters.web_export import export_web
+from inkpress.font_presets import VALID_FONT_PRESETS, get_allowed_pdf_basefont_prefixes
 from inkpress.fonts import inspect_fonts_status, sync_fonts
 from inkpress.plugins import BUILTIN_PLUGINS, RESERVED_PLUGINS
 from inkpress.status import inspect_book_status, render_status_table
@@ -55,6 +56,7 @@ lang: "zh-CN"
 slug: "{slug}"
 license: "CC BY-NC-SA 4.0"
 theme: "editorial-a5"
+font_preset: "editorial-classic"
 paper: "a5"
 web_mode: "both"
 targets:
@@ -92,7 +94,7 @@ checks:
 
 | 格式 | 主力引擎 | 核心门禁 |
 |---|---|---|
-| 印刷 PDF | Typst 0.15 | 字体完整嵌入、页数奇偶提醒 |
+| 印刷 PDF | Typst 0.15 | 字体完整嵌入、开源白名单、页数奇偶提醒 |
 | 电子书 EPUB 3 | Pandoc 3.15 | EPUBCheck 0 Error |
 | 静态网页书 | 原生 HTML / huanghao.ink 协议 | 源稿 SHA-256 一致性 |
 """,
@@ -125,27 +127,30 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
     font_report = inspect_fonts_status()
     for f in font_report["fonts"]:
         st = f"OK ({f['layer']})" if f["layer"] != "missing" else "缺失 -> inkpress fonts sync"
-        print(f"  {f['family']:<18} | {f['role']:<18} | {st}")
+        print(f"  {f['family']:<22} | {f['role']:<18} | {st}")
     return 1 if missing_required else 0
 
 
 def cmd_fonts(args: argparse.Namespace) -> int:
     cache_dir = Path(args.cache_dir).resolve() if getattr(args, "cache_dir", "") else None
+    preset = getattr(args, "preset", "") or None
     if args.fonts_action == "status":
         book_root = Path(args.dir).resolve() if getattr(args, "dir", "") else None
-        report = inspect_fonts_status(book_root, cache_dir=cache_dir)
+        report = inspect_fonts_status(book_root, cache_dir=cache_dir, preset=preset)
         if args.json:
             print(json.dumps(report, ensure_ascii=False, indent=2))
             return 0
-        print(f"Inkpress OFL 字体三层解析状态（缓存目录：{report['cache_dir']}）")
-        print("-" * 80)
+        print(
+            f"Inkpress OFL 字体三层解析状态（预设：{report['preset']}，缓存目录：{report['cache_dir']}）"
+        )
+        print("-" * 88)
         for item in report["fonts"]:
             loc = item["path"] or "未安装（运行 inkpress fonts sync 拉取）"
-            print(f"  {item['filename']:<30} | {item['layer']:<8} | {item['license']} | {loc}")
+            print(f"  {item['filename']:<32} | {item['layer']:<8} | {item['license']} | {loc}")
         return 0
 
     if args.fonts_action == "sync":
-        results = sync_fonts(cache_dir=cache_dir)
+        results = sync_fonts(cache_dir=cache_dir, preset=preset)
         for r in results:
             print(f"[{r['status'].upper()}] {r['filename']} -> {r['path']} (sha256={r['sha256'][:12]})")
         return 0
@@ -177,6 +182,8 @@ def cmd_build(args: argparse.Namespace) -> int:
     cfg = load_book_config(book_dir)
     if args.theme:
         cfg.theme = args.theme
+    if getattr(args, "font_preset", None):
+        cfg.font_preset = args.font_preset.lower()
     if args.paper:
         cfg.paper = args.paper.lower()
     if args.cover_style:
@@ -206,7 +213,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         pdf_path = export_pdf(book)
         report.artifacts["pdf"] = str(pdf_path.relative_to(cfg.root))
         if cfg.checks.pdf_fonts:
-            pdf_meta = check_pdf_preflight(pdf_path, report)
+            allowed_prefixes = get_allowed_pdf_basefont_prefixes(cfg.effective_font_preset)
+            pdf_meta = check_pdf_preflight(
+                pdf_path,
+                report,
+                allowed_font_prefixes=allowed_prefixes,
+            )
             if pdf_meta:
                 report.artifacts["pdf_pages"] = pdf_meta["pages"]
 
@@ -548,11 +560,23 @@ def main(argv: list[str] | None = None) -> int:
     p_f_stat = fonts_sub.add_parser("status", help="只读查看三层离线字体命中状态")
     p_f_stat.add_argument("dir", nargs="?", default="", help="可选：书稿项目目录（检查 <book>/fonts）")
     p_f_stat.add_argument("--cache-dir", default="", help="自定义字体缓存目录")
+    p_f_stat.add_argument(
+        "--preset",
+        choices=list(VALID_FONT_PRESETS),
+        default="",
+        help="仅查看指定字体预设（editorial-classic / literary-warm / modern-tech）",
+    )
     p_f_stat.add_argument("--json", action="store_true", help="以 JSON 格式输出")
     p_f_stat.set_defaults(func=cmd_fonts)
 
     p_f_sync = fonts_sub.add_parser("sync", help="显式联网下载 OFL 字体并校验 SHA-256 原子写入缓存")
     p_f_sync.add_argument("--cache-dir", default="", help="自定义字体缓存目录")
+    p_f_sync.add_argument(
+        "--preset",
+        choices=list(VALID_FONT_PRESETS),
+        default="",
+        help="仅同步指定字体预设（editorial-classic / literary-warm / modern-tech）",
+    )
     p_f_sync.set_defaults(func=cmd_fonts)
 
     p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语、结构与封面门禁")
@@ -562,6 +586,11 @@ def main(argv: list[str] | None = None) -> int:
     p_bld = sub.add_parser("build", help="一键输出 PDF / EPUB 3 / Web / Audio / Cover Wrap 与出版前体检报告")
     p_bld.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_bld.add_argument("--theme", help="覆盖装帧主题（如 editorial-a5, clean-sans）")
+    p_bld.add_argument(
+        "--font-preset",
+        choices=list(VALID_FONT_PRESETS),
+        help="覆盖字体预设（editorial-classic, literary-warm, modern-tech）",
+    )
     p_bld.add_argument("--paper", help="覆盖纸型（a5, 6x9, b6）")
     p_bld.add_argument(
         "--cover-style",

@@ -19,6 +19,8 @@ SFNT_MAGIC_HEADERS: tuple[bytes, ...] = (
     b"ttcf",              # TrueType Collection (.ttc)
 )
 
+MANIFEST_PATH = Path(__file__).resolve().parent / "fonts_manifest.json"
+
 
 @dataclass(frozen=True)
 class FontAsset:
@@ -29,61 +31,43 @@ class FontAsset:
     sha256: str = ""
     license: str = "SIL OFL 1.1"
     role: str = "serif"
+    typst_family: str = ""
+    archive_member: str = ""
+    reserved_font_names: tuple[str, ...] = ()
+    ps_prefixes: tuple[str, ...] = ()
+    license_file: str = ""
+    presets: tuple[str, ...] = ("editorial-classic",)
 
 
-# Curated SIL OFL 1.1 open-source typography manifest.
+def load_font_manifest(manifest_path: Path = MANIFEST_PATH) -> tuple[FontAsset, ...]:
+    """Load the single-source SIL OFL 1.1 font manifest from `fonts_manifest.json`."""
+    raw = json.loads(manifest_path.read_text(encoding="utf-8"))
+    assets: list[FontAsset] = []
+    for item in raw.get("assets") or []:
+        assets.append(
+            FontAsset(
+                id=str(item["id"]),
+                family=str(item["family"]),
+                typst_family=str(item.get("typst_family") or item["family"]),
+                filename=str(item["filename"]),
+                archive_member=str(item.get("archive_member") or ""),
+                url=str(item["url"]),
+                sha256=str(item.get("sha256") or ""),
+                license=str(item.get("license") or "SIL OFL 1.1"),
+                role=str(item.get("role") or "serif"),
+                reserved_font_names=tuple(str(x) for x in (item.get("reserved_font_names") or [])),
+                ps_prefixes=tuple(str(x) for x in (item.get("ps_prefixes") or [])),
+                license_file=str(item.get("license_file") or ""),
+                presets=tuple(str(x) for x in (item.get("presets") or ["editorial-classic"])),
+            )
+        )
+    return tuple(assets)
+
+
+# Curated SIL OFL 1.1 open-source typography manifest loaded from fonts_manifest.json.
 # Network downloads occur ONLY when the user explicitly runs `inkpress fonts sync`.
 # `inkpress build` / `cover-wrap` are strictly offline and never hit the network.
-# When `sha256` is empty on a rolling upstream release URL, first sync validates SFNT
-# font magic headers and pins the verified digest into `<cache_dir>/fonts-lock.json`;
-# any pinned manifest hash or lockfile entry is enforced strictly before atomic swap.
-FONT_MANIFEST: tuple[FontAsset, ...] = (
-    FontAsset(
-        id="noto-serif-sc-regular",
-        family="Noto Serif CJK SC",
-        filename="NotoSerifCJKsc-Regular.otf",
-        url="https://github.com/notofonts/noto-cjk/raw/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
-        sha256="",
-        license="SIL OFL 1.1",
-        role="serif-body",
-    ),
-    FontAsset(
-        id="noto-serif-sc-bold",
-        family="Noto Serif CJK SC",
-        filename="NotoSerifCJKsc-Bold.otf",
-        url="https://github.com/notofonts/noto-cjk/raw/main/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf",
-        sha256="",
-        license="SIL OFL 1.1",
-        role="serif-title",
-    ),
-    FontAsset(
-        id="lxgw-wenkai-regular",
-        family="LXGW WenKai",
-        filename="LXGWWenKai-Regular.ttf",
-        url="https://github.com/lxgw/LxgwWenKai/releases/latest/download/LXGWWenKai-Regular.ttf",
-        sha256="",
-        license="SIL OFL 1.1",
-        role="kai-subtitle",
-    ),
-    FontAsset(
-        id="zhuque-fangsong-regular",
-        family="Zhuque Fangsong",
-        filename="ZhuqueFangsong-Regular.ttf",
-        url="https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
-        sha256="558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
-        license="SIL OFL 1.1",
-        role="fangsong-editorial",
-    ),
-    FontAsset(
-        id="cormorant-garamond-regular",
-        family="Cormorant Garamond",
-        filename="CormorantGaramond-Regular.ttf",
-        url="https://raw.githubusercontent.com/google/fonts/main/ofl/cormorantgaramond/CormorantGaramond%5Bwght%5D.ttf",
-        sha256="b20b7d9626dd956b2c5e558692ad328b1f19e3275e2782db4fa07670d83f35e0",
-        license="SIL OFL 1.1",
-        role="latin-display",
-    ),
-)
+FONT_MANIFEST: tuple[FontAsset, ...] = load_font_manifest()
 
 SYSTEM_FONT_DIRS: tuple[Path, ...] = (
     Path.home() / "Library" / "Fonts",
@@ -92,6 +76,19 @@ SYSTEM_FONT_DIRS: tuple[Path, ...] = (
     Path("/usr/share/fonts"),
     Path("/usr/local/share/fonts"),
 )
+
+
+def filter_manifest_by_preset(
+    manifest: tuple[FontAsset, ...] = FONT_MANIFEST,
+    preset: str | None = None,
+) -> tuple[FontAsset, ...]:
+    if not preset:
+        return manifest
+    target = preset.strip().lower()
+    filtered = tuple(a for a in manifest if target in a.presets)
+    if not filtered:
+        raise ValueError(f"字体清单中未找到预设 {preset!r} 对应的资产")
+    return filtered
 
 
 def default_font_cache_dir() -> Path:
@@ -145,10 +142,9 @@ def resolve_typst_font_paths(
     *,
     cache_dir: Path | None = None,
 ) -> list[Path]:
-    """Return existing font directories in strict 3-layer offline precedence:
+    """Return existing font directories in strict offline precedence:
     1. Project-local `<book_root>/fonts` and `<book_root>/assets/fonts`
     2. User cache `~/.cache/inkpress/fonts` (or `cache_dir`)
-    (Layer 3: system fonts are discovered natively by Typst.)
     """
     paths: list[Path] = []
     if book_root is not None:
@@ -168,9 +164,12 @@ def typst_font_args(
     book_root: Path | None = None,
     *,
     cache_dir: Path | None = None,
+    ignore_system_fonts: bool = True,
 ) -> list[str]:
-    """Build `--font-path <dir>` CLI arguments for Typst compile commands."""
+    """Build `--ignore-system-fonts` and `--font-path <dir>` CLI arguments for Typst."""
     args: list[str] = []
+    if ignore_system_fonts:
+        args.append("--ignore-system-fonts")
     for p in resolve_typst_font_paths(book_root, cache_dir=cache_dir):
         args.extend(["--font-path", str(p)])
     return args
@@ -191,8 +190,10 @@ def inspect_fonts_status(
     *,
     cache_dir: Path | None = None,
     manifest: tuple[FontAsset, ...] = FONT_MANIFEST,
+    preset: str | None = None,
 ) -> dict[str, Any]:
     """Read-only 3-layer font resolution report (never touches network)."""
+    active_manifest = filter_manifest_by_preset(manifest, preset)
     resolved_cache = cache_dir.resolve() if cache_dir is not None else default_font_cache_dir()
     proj_dirs: list[Path] = []
     if book_root is not None:
@@ -201,7 +202,7 @@ def inspect_fonts_status(
     locks = _load_lockfile(resolved_cache)
 
     entries: list[dict[str, Any]] = []
-    for asset in manifest:
+    for asset in active_manifest:
         layer = "missing"
         found_path: str | None = None
         for pdir in proj_dirs:
@@ -222,9 +223,11 @@ def inspect_fonts_status(
             {
                 "id": asset.id,
                 "family": asset.family,
+                "typst_family": asset.typst_family or asset.family,
                 "filename": asset.filename,
                 "license": asset.license,
                 "role": asset.role,
+                "presets": list(asset.presets),
                 "layer": layer,
                 "path": found_path,
                 "sha256": asset.sha256.lower() or locks.get(asset.filename, ""),
@@ -232,6 +235,7 @@ def inspect_fonts_status(
         )
 
     return {
+        "preset": preset or "all",
         "cache_dir": str(resolved_cache),
         "project_fonts_dir": str(proj_dirs[0]) if proj_dirs else None,
         "typst_font_paths": [str(p) for p in resolve_typst_font_paths(book_root, cache_dir=resolved_cache)],
@@ -239,52 +243,86 @@ def inspect_fonts_status(
     }
 
 
+def _apply_font_mirror(url: str) -> str:
+    """Optionally rewrite GitHub URLs through INKPRESS_FONT_MIRROR when configured."""
+    mirror = os.environ.get("INKPRESS_FONT_MIRROR", "").strip().rstrip("/")
+    if not mirror:
+        return url
+    if url.startswith(("https://github.com/", "https://raw.githubusercontent.com/")):
+        return f"{mirror}/{url}"
+    return url
+
+
 def _default_fetch(url: str, timeout: int = 30) -> bytes:
-    req = urllib.request.Request(
-        url,
-        headers={"User-Agent": "Inkpress/0.5.0 (+https://github.com/huanghao-rex/inkpress)"},
-    )
-    with urllib.request.urlopen(req, timeout=timeout) as resp:
-        return resp.read()
+    headers = {"User-Agent": "Inkpress/0.5.0 (+https://github.com/huanghao-rex/inkpress)"}
+    mirrored = _apply_font_mirror(url)
+    candidates = [mirrored, url] if mirrored != url else [url]
+    last_exc: Exception | None = None
+    for candidate in candidates:
+        try:
+            req = urllib.request.Request(candidate, headers=headers)
+            with urllib.request.urlopen(req, timeout=timeout) as resp:
+                return resp.read()
+        except Exception as exc:
+            last_exc = exc
+            continue
+    assert last_exc is not None
+    raise last_exc
 
 
-def _extract_font_payload(raw: bytes, target_filename: str) -> bytes:
-    """If downloaded payload is a ZIP archive, extract the matching font file."""
+def _extract_font_payload(
+    raw: bytes,
+    target_filename: str,
+    *,
+    archive_member: str = "",
+) -> bytes:
+    """If downloaded payload is a ZIP archive, extract the matching font member."""
     if raw[:4] != b"PK\x03\x04":
         return raw
+    member_norm = archive_member.strip().lstrip("/").lower()
     with zipfile.ZipFile(io.BytesIO(raw)) as zf:
-        names = zf.namelist()
+        names = [n for n in zf.namelist() if not n.endswith("/") and not Path(n).name.startswith(".")]
+        if member_norm:
+            for name in names:
+                low = name.lstrip("/").lower()
+                if low == member_norm or low.endswith("/" + member_norm):
+                    return zf.read(name)
         for name in names:
             if Path(name).name.lower() == target_filename.lower():
                 return zf.read(name)
         for name in names:
-            if name.lower().endswith((".ttf", ".otf", ".ttc")) and not Path(name).name.startswith("."):
+            if name.lower().endswith((".ttf", ".otf", ".ttc")):
                 return zf.read(name)
-    raise ValueError(f"ZIP 压缩包中未找到目标字体文件：{target_filename}")
+    raise ValueError(f"ZIP 压缩包中未找到目标字体文件：{archive_member or target_filename}")
 
 
 def sync_fonts(
     cache_dir: Path | None = None,
     *,
     manifest: tuple[FontAsset, ...] = FONT_MANIFEST,
+    preset: str | None = None,
     fetcher: Callable[[str, int], bytes] | None = None,
     timeout: int = 30,
 ) -> list[dict[str, Any]]:
     """Explicitly download OFL fonts into cache_dir with SHA-256 verification and atomic swap."""
+    active_manifest = filter_manifest_by_preset(manifest, preset)
     target_dir = cache_dir.resolve() if cache_dir is not None else default_font_cache_dir()
     target_dir.mkdir(parents=True, exist_ok=True)
     fetch_fn = fetcher or _default_fetch
     locks = _load_lockfile(target_dir)
     locks_changed = False
+    url_cache: dict[str, bytes] = {}
 
     results: list[dict[str, Any]] = []
-    for asset in manifest:
+    for asset in active_manifest:
         dest = target_dir / asset.filename
         expected_sha = (asset.sha256 or locks.get(asset.filename, "")).strip().lower()
 
         if dest.is_file():
             existing_sha = _sha256_file(dest).lower()
-            if (expected_sha and existing_sha == expected_sha) or (not expected_sha and _is_valid_sfnt_bytes(dest.read_bytes()[:16])):
+            if (expected_sha and existing_sha == expected_sha) or (
+                not expected_sha and _is_valid_sfnt_bytes(dest.read_bytes()[:16])
+            ):
                 if not expected_sha:
                     locks[asset.filename] = existing_sha
                     locks_changed = True
@@ -301,7 +339,13 @@ def sync_fonts(
 
         tmp_path = target_dir / f".{asset.filename}.tmp"
         try:
-            payload = _extract_font_payload(fetch_fn(asset.url, timeout), asset.filename)
+            if asset.url not in url_cache:
+                url_cache[asset.url] = fetch_fn(asset.url, timeout)
+            payload = _extract_font_payload(
+                url_cache[asset.url],
+                asset.filename,
+                archive_member=asset.archive_member,
+            )
             actual_sha = _sha256_bytes(payload).lower()
             if expected_sha:
                 if actual_sha != expected_sha:

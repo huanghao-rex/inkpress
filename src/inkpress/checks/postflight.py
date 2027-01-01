@@ -1,17 +1,36 @@
-"""Post-build print PDF font embedding and EPUBCheck validation gates."""
+"""Post-build print PDF font embedding, positive allowlist gate, and EPUBCheck validation."""
 
 from __future__ import annotations
 
+import re
 import shutil
 import subprocess
 from pathlib import Path
+from typing import Iterable
 
 from pypdf import PdfReader
 
 from inkpress.checks import PreflightReport
 
+SUBSET_PREFIX_RE = re.compile(r"^[A-Z]{6}\+")
 
-def check_pdf_preflight(pdf_path: Path, report: PreflightReport) -> dict[str, object]:
+
+def _strip_subset_tag(base_font: str) -> str:
+    """Strip PDF 6-letter subset tag (e.g. `ABCDEF+NotoSerifCJKsc-Regular` -> `NotoSerifCJKsc-Regular`)."""
+    return SUBSET_PREFIX_RE.sub("", base_font.lstrip("/"))
+
+
+def _is_font_allowed(base_font: str, allowed_prefixes: tuple[str, ...]) -> bool:
+    clean = _strip_subset_tag(base_font).lower()
+    return any(clean.startswith(prefix.lower()) for prefix in allowed_prefixes)
+
+
+def check_pdf_preflight(
+    pdf_path: Path,
+    report: PreflightReport,
+    *,
+    allowed_font_prefixes: Iterable[str] | None = None,
+) -> dict[str, object]:
     if not pdf_path.is_file():
         report.add("ERROR", "PDF-MISSING", f"未找到 PDF 产物：{pdf_path}")
         return {}
@@ -60,6 +79,28 @@ def check_pdf_preflight(pdf_path: Path, report: PreflightReport) -> dict[str, ob
             pdf_path.name,
         )
 
+    unverified_fonts: set[str] = set()
+    if allowed_font_prefixes is not None:
+        prefixes = tuple(str(p).strip() for p in allowed_font_prefixes if str(p).strip())
+        all_fonts = embedded_fonts | unembedded_fonts
+        for bf in all_fonts:
+            if not _is_font_allowed(bf, prefixes):
+                unverified_fonts.add(bf)
+        if unverified_fonts:
+            report.add(
+                "ERROR",
+                "PDF-FONT-UNVERIFIED",
+                f"检测到不在开源字体白名单内的 /BaseFont（禁止系统闭源字体渗漏）：{', '.join(sorted(unverified_fonts))}",
+                pdf_path.name,
+            )
+        else:
+            report.add(
+                "PASS",
+                "PDF-FONT-ALLOWLIST",
+                f"PDF 字体正向白名单校验通过（全部 {len(all_fonts)} 个字体均属于 SIL OFL 1.1 / Typst 开源白名单）",
+                pdf_path.name,
+            )
+
     if page_count % 2 != 0:
         report.add(
             "WARN",
@@ -73,6 +114,7 @@ def check_pdf_preflight(pdf_path: Path, report: PreflightReport) -> dict[str, ob
         "pages": page_count,
         "embedded_fonts": sorted(embedded_fonts),
         "unembedded_fonts": sorted(unembedded_fonts),
+        "unverified_fonts": sorted(unverified_fonts),
     }
 
 

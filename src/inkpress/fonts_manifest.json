@@ -1,0 +1,366 @@
+{
+  "schema": "inkpress-fonts-manifest/v1",
+  "license_policy": "SIL OFL 1.1 only — zero closed-source system fonts, zero font binaries in git",
+  "assets": [
+    {
+      "id": "noto-serif-sc-regular",
+      "family": "Noto Serif CJK SC",
+      "typst_family": "Noto Serif CJK SC",
+      "filename": "NotoSerifCJKsc-Regular.otf",
+      "archive_member": "",
+      "url": "https://github.com/notofonts/noto-cjk/raw/Serif2.003/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Regular.otf",
+      "sha256": "2a2eae2628df83556c54018c41e20fa532c1b862c5256ae8b3f23feb918d12ca",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "NotoSerifCJKsc"
+      ],
+      "license_file": "licenses/NotoCJK-OFL.txt",
+      "role": "serif-body",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "noto-serif-sc-bold",
+      "family": "Noto Serif CJK SC",
+      "typst_family": "Noto Serif CJK SC",
+      "filename": "NotoSerifCJKsc-Bold.otf",
+      "archive_member": "",
+      "url": "https://github.com/notofonts/noto-cjk/raw/Serif2.003/Serif/OTF/SimplifiedChinese/NotoSerifCJKsc-Bold.otf",
+      "sha256": "8af07d4b6c2e82bcc72a30e066eaf295f11b9424f4aad2eaa9fe0e9c3b38fc73",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "NotoSerifCJKsc"
+      ],
+      "license_file": "licenses/NotoCJK-OFL.txt",
+      "role": "serif-title",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "noto-sans-sc-medium",
+      "family": "Noto Sans CJK SC",
+      "typst_family": "Noto Sans CJK SC",
+      "filename": "NotoSansCJKsc-Medium.otf",
+      "archive_member": "",
+      "url": "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Medium.otf",
+      "sha256": "ca094f6b0001fb048ca39ddd797a0cdb0179e1e55c6561e111c49c3e6a61d7b7",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "NotoSansCJKsc"
+      ],
+      "license_file": "licenses/NotoCJK-OFL.txt",
+      "role": "sans-ui",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "noto-sans-sc-bold",
+      "family": "Noto Sans CJK SC",
+      "typst_family": "Noto Sans CJK SC",
+      "filename": "NotoSansCJKsc-Bold.otf",
+      "archive_member": "",
+      "url": "https://github.com/notofonts/noto-cjk/raw/Sans2.004/Sans/OTF/SimplifiedChinese/NotoSansCJKsc-Bold.otf",
+      "sha256": "b5f0d1a190a7f9b43c310a8850630af12553df32c4c050543f9059732d9b4c0a",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "NotoSansCJKsc"
+      ],
+      "license_file": "licenses/NotoCJK-OFL.txt",
+      "role": "sans-heading",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "lxgw-wenkai-lite-regular",
+      "family": "LXGW WenKai Lite",
+      "typst_family": "霞鶩文楷 輕便版",
+      "filename": "LXGWWenKaiLite-Regular.ttf",
+      "archive_member": "",
+      "url": "https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiLite-Regular.ttf",
+      "sha256": "f799a538a3355877e597a0ae04050e897932c9ae7689eb9227c2953c5dd549ea",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "霞鹜",
+        "霞鶩",
+        "落霞孤鹜",
+        "落霞孤鶩",
+        "LXGW"
+      ],
+      "ps_prefixes": [
+        "LXGWWenKaiLite"
+      ],
+      "license_file": "licenses/LXGWWenKai-OFL.txt",
+      "role": "kai-quote",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "lxgw-wenkai-mono-lite-regular",
+      "family": "LXGW WenKai Mono Lite",
+      "typst_family": "霞鶩文楷等寬 輕便版",
+      "filename": "LXGWWenKaiMonoLite-Regular.ttf",
+      "archive_member": "",
+      "url": "https://github.com/lxgw/LxgwWenKai-Lite/releases/download/v1.530/LXGWWenKaiMonoLite-Regular.ttf",
+      "sha256": "fcdac2729fab750009af0046b23c5bb6f3a351658adb76ef6f28fdf57037d1c2",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "霞鹜",
+        "霞鶩",
+        "落霞孤鹜",
+        "落霞孤鶩",
+        "LXGW"
+      ],
+      "ps_prefixes": [
+        "LXGWWenKaiMonoLite"
+      ],
+      "license_file": "licenses/LXGWWenKai-OFL.txt",
+      "role": "mono-cjk",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "source-serif-4-regular",
+      "family": "Source Serif 4",
+      "typst_family": "Source Serif 4",
+      "filename": "SourceSerif4-Regular.otf",
+      "archive_member": "OTF/SourceSerif4-Regular.otf",
+      "url": "https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip",
+      "sha256": "edf160d0d584deee8a3bb2c3371b2a7624ca63580fbe02c57c1f4c91e84d8787",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "Source"
+      ],
+      "ps_prefixes": [
+        "SourceSerif4"
+      ],
+      "license_file": "licenses/SourceSerif4-OFL.txt",
+      "role": "latin-serif-body",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "source-serif-4-italic",
+      "family": "Source Serif 4",
+      "typst_family": "Source Serif 4",
+      "filename": "SourceSerif4-It.otf",
+      "archive_member": "OTF/SourceSerif4-It.otf",
+      "url": "https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip",
+      "sha256": "f8062257f4693e438a8e317c9fe2b4393f0d4eed84d897edcbfd733c30a1c1a1",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "Source"
+      ],
+      "ps_prefixes": [
+        "SourceSerif4"
+      ],
+      "license_file": "licenses/SourceSerif4-OFL.txt",
+      "role": "latin-serif-italic",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "source-serif-4-bold",
+      "family": "Source Serif 4",
+      "typst_family": "Source Serif 4",
+      "filename": "SourceSerif4-Bold.otf",
+      "archive_member": "OTF/SourceSerif4-Bold.otf",
+      "url": "https://github.com/adobe-fonts/source-serif/releases/download/4.005R/source-serif-4.005_Desktop.zip",
+      "sha256": "f5fb9a7b1611353fdfebcf8b1e46c7d9108470f25999b841816d8b643b1856ff",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [
+        "Source"
+      ],
+      "ps_prefixes": [
+        "SourceSerif4"
+      ],
+      "license_file": "licenses/SourceSerif4-OFL.txt",
+      "role": "latin-serif-bold",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "inter-regular",
+      "family": "Inter",
+      "typst_family": "Inter",
+      "filename": "Inter-Regular.ttf",
+      "archive_member": "extras/ttf/Inter-Regular.ttf",
+      "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+      "sha256": "40d692fce188e4471e2b3cba937be967878f631ad3ebbbdcd587687c7ebe0c82",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "Inter"
+      ],
+      "license_file": "licenses/Inter-OFL.txt",
+      "role": "latin-sans-body",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "inter-semibold",
+      "family": "Inter",
+      "typst_family": "Inter",
+      "filename": "Inter-SemiBold.ttf",
+      "archive_member": "extras/ttf/Inter-SemiBold.ttf",
+      "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+      "sha256": "78a843fade9d4612a5567302fb595b56976eb5fcebf4fea5a5912d638bafcde3",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "Inter"
+      ],
+      "license_file": "licenses/Inter-OFL.txt",
+      "role": "latin-sans-semibold",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "inter-bold",
+      "family": "Inter",
+      "typst_family": "Inter",
+      "filename": "Inter-Bold.ttf",
+      "archive_member": "extras/ttf/Inter-Bold.ttf",
+      "url": "https://github.com/rsms/inter/releases/download/v4.1/Inter-4.1.zip",
+      "sha256": "288316099b1e0a47a4716d159098005eef7c0066921f34e3200393dbdb01947f",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "Inter"
+      ],
+      "license_file": "licenses/Inter-OFL.txt",
+      "role": "latin-sans-bold",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "jetbrains-mono-regular",
+      "family": "JetBrains Mono",
+      "typst_family": "JetBrains Mono",
+      "filename": "JetBrainsMono-Regular.ttf",
+      "archive_member": "fonts/ttf/JetBrainsMono-Regular.ttf",
+      "url": "https://github.com/JetBrains/JetBrainsMono/releases/download/v2.304/JetBrainsMono-2.304.zip",
+      "sha256": "a0bf60ef0f83c5ed4d7a75d45838548b1f6873372dfac88f71804491898d138f",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "JetBrainsMono"
+      ],
+      "license_file": "licenses/JetBrainsMono-OFL.txt",
+      "role": "latin-mono",
+      "presets": [
+        "editorial-classic",
+        "literary-warm",
+        "modern-tech"
+      ]
+    },
+    {
+      "id": "cormorant-garamond-semibold",
+      "family": "Cormorant Garamond",
+      "typst_family": "Cormorant Garamond",
+      "filename": "CormorantGaramond-SemiBold.ttf",
+      "archive_member": "2. TrueType Font Files/CormorantGaramond-SemiBold.ttf",
+      "url": "https://github.com/CatharsisFonts/Cormorant/archive/refs/tags/v4.002.zip",
+      "sha256": "cc1e124ae7e60741ff88509de3c3eaaad750a189909e6dc5b9ed2e8ab174393e",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "CormorantGaramond"
+      ],
+      "license_file": "licenses/Cormorant-OFL.txt",
+      "role": "latin-display-semibold",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "cormorant-garamond-bold",
+      "family": "Cormorant Garamond",
+      "typst_family": "Cormorant Garamond",
+      "filename": "CormorantGaramond-Bold.ttf",
+      "archive_member": "2. TrueType Font Files/CormorantGaramond-Bold.ttf",
+      "url": "https://github.com/CatharsisFonts/Cormorant/archive/refs/tags/v4.002.zip",
+      "sha256": "713675f79f3e196e6690aeab4492c2e5ce35beb6519478f9c158c484e4e1b6bd",
+      "sha256_note": "已由本机首次 sync 实测校验锁定",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "CormorantGaramond"
+      ],
+      "license_file": "licenses/Cormorant-OFL.txt",
+      "role": "latin-display-bold",
+      "presets": [
+        "editorial-classic",
+        "literary-warm"
+      ]
+    },
+    {
+      "id": "zhuque-fangsong-regular",
+      "family": "Zhuque Fangsong",
+      "typst_family": "Zhuque Fangsong (technical preview)",
+      "filename": "ZhuqueFangsong-Regular.ttf",
+      "archive_member": "ZhuqueFangsong-Regular.ttf",
+      "url": "https://github.com/TrionesType/zhuque/releases/download/v0.212/ZhuqueFangsong-v0.212.zip",
+      "sha256": "558c62730844fe54ba220146ed62f859d4e2880188d92d985f8921c6e3743bc4",
+      "sha256_note": "已由 v0.5.0 实机校验锁定的真实 SHA-256",
+      "license": "SIL OFL 1.1",
+      "reserved_font_names": [],
+      "ps_prefixes": [
+        "ZhuqueFangsong"
+      ],
+      "license_file": "licenses/ZhuqueFangsong-OFL.txt",
+      "role": "fangsong-editorial",
+      "presets": [
+        "literary-warm"
+      ]
+    }
+  ]
+}
