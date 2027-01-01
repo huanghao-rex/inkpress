@@ -79,6 +79,59 @@ uv run inkpress sync-site my-book --site-root /path/to/website --dry-run
 
 ---
 
+cover_artwork: "assets/cover-artwork.png"   # 纯无字插画/摄影底图；开启两阶段真实字体合成
+cover_title_lines: ["先到", "现场"]          # 手动断行（Preflight 自动核验与 title 字符一致）
+cover_scrim: "auto"                         # auto（Pillow 亮度采样 >= 4.5:1）| light | dark | none
+series: "practice"                          # learning | admissions | practice | decisions（自动注入系列强调色）
+binding: "paperback"                        # paperback（平装）| hardcover（硬壳精装，要求 >= 72 页）
+cover_pattern: "architectural-grid"         # none | series-motif | architectural-grid | seal-frame
+spine_orientation: "auto"                   # auto（中文自动 GB/T 11668 正立竖排，英文 90°）| zh-upright | western-90
+```
+
+构建后在 `build/_cover/` 自动产出：
+- `cover.png`（严格归一化为 `1600×2400` 纯 RGB 无 Alpha）与轻量 `cover.webp`；
+- `share.png` / `share.webp`（`1200×630` 出版级社媒横卡，左书影 + 右主副标题与系列徽章）；
+- `contact-sheet.png`（四合一视觉验收联系表：正面大图、缩略图可读性、1200×630 社媒横卡、书脊/通封预检参数卡）；
+- `cover-meta.json`（记录 `cover_sha256`，任一封面字段或底图字节变动时 `inkpress status` 立即标黄 `STALE`）。
+
+### 2. 中文正立竖排书脊、硬壳精装与印前硬门禁（`inkpress cover-wrap`）
+
+```bash
+# 平装（默认，中文自动正立竖排书脊）
+uv run inkpress cover-wrap my-book --paper-gsm 80 --bleed-mm 3.0
+
+# 精装硬壳（Case Laminate：15mm 包边 + 灰板外扩 + 4.8mm 板厚 + 10mm 书沟，内文 < 72 页直接硬拦截）
+uv run inkpress cover-wrap my-book --binding hardcover --pages 180
+```
+
+通封生成后自动执行三项印前验收：
+1. `pypdf` 核验输出 PDF 严格为 1 页且 `MediaBox` 宽/高与理论毫米尺寸误差 `≤ ±0.3mm`；
+2. 封底长文案与右下角 ISBN 条码安全区碰撞检测（`WRAP-BARCODE-OVERLAP`）；
+3. 封面底图按目标面板毫米尺寸折算有效印刷分辨率低于 `300 DPI` 时告警（`WRAP-LOW-DPI`）。
+
+### 3. 离线开源字体管理（`inkpress fonts`）
+
+```bash
+# 查看 3 层离线字体解析状态（项目 fonts/ -> ~/.cache/inkpress/fonts -> 系统字体；零网络请求）
+uv run inkpress fonts status
+
+# 仅在需要时显式同步 SIL OFL 1.1 开源字体到本地缓存（含 SFNT 文件头 + SHA-256 锁文件校验与原子落盘）
+uv run inkpress fonts sync
+```
+
+`inkpress build` 与 `inkpress cover-wrap` 严格离线运行，自动将解析到的本地字体目录以 `--font-path` 注入 Typst。
+
+### 4. 主站封面与社媒图协同同步（`inkpress sync-site --with-covers`）
+
+```bash
+# 预检同步正文 Markdown + 自动解析 lib/library.ts 中带缓存破坏后缀的 coverImage / shareImage 路径
+uv run inkpress sync-site my-book --site-root /path/to/website --with-covers --dry-run
+
+# 确认无误后正式写入
+uv run inkpress sync-site my-book --site-root /path/to/website --with-covers
+
+---
+
 ## v0.4 进阶配置（放文件即生效，不放即静默）
 
 ### 1. 出版级封面与满出血 PDF 封面（`book.yaml`）

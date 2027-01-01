@@ -16,11 +16,17 @@ from inkpress.assembler import assemble_book
 from inkpress.checks import PreflightReport
 from inkpress.checks.postflight import check_epub_validity, check_pdf_preflight
 from inkpress.checks.preflight import run_preflight_checks
-from inkpress.config import VALID_COVER_STYLES, load_book_config
+from inkpress.config import (
+    VALID_BINDINGS,
+    VALID_COVER_STYLES,
+    VALID_SPINE_ORIENTATIONS,
+    load_book_config,
+)
 from inkpress.exporters.cover_wrap import export_cover_wrap
 from inkpress.exporters.epub_pandoc import export_epub
 from inkpress.exporters.pdf_typst import export_pdf
 from inkpress.exporters.web_export import export_web
+from inkpress.fonts import inspect_fonts_status, sync_fonts
 from inkpress.plugins import BUILTIN_PLUGINS, RESERVED_PLUGINS
 from inkpress.status import inspect_book_status, render_status_table
 from inkpress.sync import sync_huanghao_site
@@ -116,12 +122,35 @@ def cmd_doctor(_args: argparse.Namespace) -> int:
             missing_required = True
         print(f"  {bin_name:<12} | {desc:<24} | {status}")
 
-    font_dir = Path.home() / "Library/Fonts"
-    noto_found = any(font_dir.glob("NotoSerifCJKsc-*.otf")) if font_dir.is_dir() else False
-    wenkai_found = any(font_dir.glob("LXGWWenKai-*.ttf")) if font_dir.is_dir() else False
-    print(f"  {'思源宋体':<10} | {'印刷正文主字族':<20} | {'OK' if noto_found else '缺失 -> brew install --cask font-noto-serif-cjk-sc'}")
-    print(f"  {'霞鹜文楷':<10} | {'引文与强调字族':<20} | {'OK' if wenkai_found else '缺失 -> brew install --cask font-lxgw-wenkai'}")
+    font_report = inspect_fonts_status()
+    for f in font_report["fonts"]:
+        st = f"OK ({f['layer']})" if f["layer"] != "missing" else "缺失 -> inkpress fonts sync"
+        print(f"  {f['family']:<18} | {f['role']:<18} | {st}")
     return 1 if missing_required else 0
+
+
+def cmd_fonts(args: argparse.Namespace) -> int:
+    cache_dir = Path(args.cache_dir).resolve() if getattr(args, "cache_dir", "") else None
+    if args.fonts_action == "status":
+        book_root = Path(args.dir).resolve() if getattr(args, "dir", "") else None
+        report = inspect_fonts_status(book_root, cache_dir=cache_dir)
+        if args.json:
+            print(json.dumps(report, ensure_ascii=False, indent=2))
+            return 0
+        print(f"Inkpress OFL 字体三层解析状态（缓存目录：{report['cache_dir']}）")
+        print("-" * 80)
+        for item in report["fonts"]:
+            loc = item["path"] or "未安装（运行 inkpress fonts sync 拉取）"
+            print(f"  {item['filename']:<30} | {item['layer']:<8} | {item['license']} | {loc}")
+        return 0
+
+    if args.fonts_action == "sync":
+        results = sync_fonts(cache_dir=cache_dir)
+        for r in results:
+            print(f"[{r['status'].upper()}] {r['filename']} -> {r['path']} (sha256={r['sha256'][:12]})")
+        return 0
+
+    return 1
 
 
 def cmd_check(args: argparse.Namespace) -> int:
@@ -167,14 +196,12 @@ def cmd_build(args: argparse.Namespace) -> int:
         total_latin_words=book.total_latin_words,
     )
 
-    # 1. Pre-build gates
     run_preflight_checks(book, report)
     if not report.passed and not args.allow_errors:
         md_path, _ = report.write(cfg.build_dir)
         print(f"前置门禁未通过（错误 {report.error_count}），已阻断构建。详情见：{md_path}", file=sys.stderr)
         return 1
 
-    # 2. Target builds
     if "pdf" in cfg.targets:
         pdf_path = export_pdf(book)
         report.artifacts["pdf"] = str(pdf_path.relative_to(cfg.root))
@@ -187,6 +214,8 @@ def cmd_build(args: argparse.Namespace) -> int:
         wrap_meta = export_cover_wrap(book)
         report.artifacts["cover_wrap"] = str(wrap_meta["path"].relative_to(cfg.root))
         report.artifacts["cover_wrap_spine_mm"] = wrap_meta["spine_mm"]
+        for w in wrap_meta.get("warnings") or []:
+            report.add("WARN", w["code"], w["message"], report.artifacts["cover_wrap"])
 
     if "epub" in cfg.targets:
         epub_path = export_epub(book)
@@ -199,7 +228,6 @@ def cmd_build(args: argparse.Namespace) -> int:
         for k, p in web_out.items():
             report.artifacts[k] = str(p.relative_to(cfg.root))
 
-    # Execute built-in plugins (enabled via book.yaml `plugins:` or `--targets audio`)
     plugins_to_run: dict[str, object] = {}
     if "audio" in cfg.targets or "audio-script" in cfg.targets:
         plugins_to_run["audio-script"] = cfg.plugins.get("audio-script") or True
@@ -232,6 +260,10 @@ def cmd_cover_wrap(args: argparse.Namespace) -> int:
     cfg = load_book_config(book_dir)
     if args.cover_style:
         cfg.cover_style = args.cover_style.lower()
+    if args.binding:
+        cfg.binding = args.binding.lower()
+    if args.spine_orientation:
+        cfg.spine_orientation = args.spine_orientation.lower()
     book = assemble_book(cfg)
 
     meta = export_cover_wrap(
@@ -240,14 +272,22 @@ def cmd_cover_wrap(args: argparse.Namespace) -> int:
         bleed_mm=args.bleed_mm,
         pages=args.pages,
         back_blurb=args.back_blurb,
+        binding=cfg.binding,
+        spine_orientation=cfg.spine_orientation,
     )
-    spine_note = "已排书脊竖字" if meta["spine_text_enabled"] else "书脊 < 6mm，已自动隐藏书脊文字"
+    spine_note = (
+        f"已排书脊竖字({meta['spine_orientation']})"
+        if meta["spine_text_enabled"]
+        else "书脊 < 6mm，已自动隐藏书脊文字"
+    )
     print(f"印刷通封已生成：{meta['path']}")
     print(
-        f"规格：{cfg.paper.upper()} · 内文 {meta['pages']} 页 ({args.paper_gsm}g) · "
+        f"规格：{cfg.paper.upper()} · {meta['binding']} · 内文 {meta['pages']} 页 ({args.paper_gsm}g) · "
         f"书脊 {meta['spine_mm']:.2f}mm（{spine_note}）· "
-        f"展平总尺寸 {meta['total_width_mm']:.2f} × {meta['total_height_mm']:.2f}mm（含 {args.bleed_mm:.1f}mm 出血）"
+        f"展平实测 {meta['actual_width_mm']:.2f} × {meta['actual_height_mm']:.2f}mm（含 {meta['bleed_mm']:.1f}mm 出血/包边）"
     )
+    for w in meta.get("warnings") or []:
+        print(f"  [WARN:{w['code']}] {w['message']}")
     return 0
 
 
@@ -383,6 +423,7 @@ def cmd_sync_site(args: argparse.Namespace) -> int:
         Path(args.dir),
         Path(args.site_root),
         dry_run=bool(args.dry_run),
+        sync_covers=bool(args.with_covers),
     )
     if result.status == "up-to-date":
         print(f"[UP-TO-DATE] {result.slug} -> {result.target_file}（内容一致，无需同步）")
@@ -396,6 +437,14 @@ def cmd_sync_site(args: argparse.Namespace) -> int:
             f"[SYNCED] {result.slug} -> {result.target_file} "
             f"({result.source_bytes} B, sha256={result.source_sha256[:12]})"
         )
+    for item in result.cover_items:
+        tag = item.status.upper()
+        print(
+            f"  [COVER:{tag}] {item.kind} ({item.declared_url}) -> {item.target_file} "
+            f"({item.target_bytes} B -> {item.source_bytes} B)"
+        )
+    for w in result.warnings:
+        print(f"  [WARN] {w}")
     return 0
 
 
@@ -494,6 +543,18 @@ def main(argv: list[str] | None = None) -> int:
     p_doc = sub.add_parser("doctor", help="检查本机排版引擎、字体与校验器环境")
     p_doc.set_defaults(func=cmd_doctor)
 
+    p_fonts = sub.add_parser("fonts", help="查看或同步 OFL 1.1 开源字体离线缓存")
+    fonts_sub = p_fonts.add_subparsers(dest="fonts_action", required=True)
+    p_f_stat = fonts_sub.add_parser("status", help="只读查看三层离线字体命中状态")
+    p_f_stat.add_argument("dir", nargs="?", default="", help="可选：书稿项目目录（检查 <book>/fonts）")
+    p_f_stat.add_argument("--cache-dir", default="", help="自定义字体缓存目录")
+    p_f_stat.add_argument("--json", action="store_true", help="以 JSON 格式输出")
+    p_f_stat.set_defaults(func=cmd_fonts)
+
+    p_f_sync = fonts_sub.add_parser("sync", help="显式联网下载 OFL 字体并校验 SHA-256 原子写入缓存")
+    p_f_sync.add_argument("--cache-dir", default="", help="自定义字体缓存目录")
+    p_f_sync.set_defaults(func=cmd_fonts)
+
     p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语、结构与封面门禁")
     p_chk.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_chk.set_defaults(func=cmd_check)
@@ -514,7 +575,7 @@ def main(argv: list[str] | None = None) -> int:
     p_wrap = sub.add_parser("cover-wrap", help="生成带精确书脊与出血裁切/折痕线的印刷通封 PDF")
     p_wrap.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_wrap.add_argument("--paper-gsm", type=int, default=80, help="内文纸张克重（70/80/100/120，默认 80）")
-    p_wrap.add_argument("--bleed-mm", type=float, default=3.0, help="四边出血毫米数（默认 3.0）")
+    p_wrap.add_argument("--bleed-mm", type=float, default=None, help="四边出血/包边毫米数（平装默认 3.0，精装默认 15.0）")
     p_wrap.add_argument("--pages", type=int, default=None, help="手动指定内文总页数（默认自动读取已编译 PDF 页数）")
     p_wrap.add_argument("--back-blurb", default="", help="封底简介文案（默认回退至 book.yaml 的 description/subtitle）")
     p_wrap.add_argument(
@@ -523,12 +584,25 @@ def main(argv: list[str] | None = None) -> int:
         default=None,
         help="覆盖矢量封面风格（editorial, swiss-grid, bold-nonfiction）",
     )
+    p_wrap.add_argument(
+        "--binding",
+        choices=list(VALID_BINDINGS),
+        default=None,
+        help="覆盖装帧形态（paperback 平装 / hardcover 精装）",
+    )
+    p_wrap.add_argument(
+        "--spine-orientation",
+        choices=list(VALID_SPINE_ORIENTATIONS),
+        default=None,
+        help="覆盖书脊文字方向（auto / zh-upright / western-90）",
+    )
     p_wrap.set_defaults(func=cmd_cover_wrap)
 
     p_sync = sub.add_parser("sync-site", help="将已构建的 huanghao 协议包同步至主站目录")
     p_sync.add_argument("dir", nargs="?", default=".", help="书稿目录")
     p_sync.add_argument("--site-root", required=True, help="目标主站根目录（如 ~/Developer/codex-workspace/website）")
     p_sync.add_argument("--dry-run", action="store_true", help="仅预检差异，不写入文件")
+    p_sync.add_argument("--with-covers", action="store_true", help="解析 lib/library.ts 缓存破坏路径并同步封面与分享图")
     p_sync.set_defaults(func=cmd_sync_site)
 
     p_iman = sub.add_parser("import-manifest", help="从 open-books 的 books-manifest.json 批量导入公开书")

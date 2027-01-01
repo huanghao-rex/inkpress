@@ -9,6 +9,7 @@ from pathlib import Path
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
 from inkpress.exporters.cover import ensure_cover_image
+from inkpress.fonts import typst_font_args
 
 
 def _typst_escape(value: str) -> str:
@@ -32,20 +33,17 @@ def export_pdf(book: AssembledBook) -> Path:
     work_dir = cfg.build_dir / "_typst"
     work_dir.mkdir(parents=True, exist_ok=True)
 
-    # Copy theme into work_dir so Typst --root stays cleanly scoped
     shutil.copy2(print_typ, work_dir / "theme.typ")
 
-    # Copy assets if present so relative image links resolve
     if cfg.assets_dir.is_dir():
         dest_assets = work_dir / "assets"
         if dest_assets.exists():
             shutil.rmtree(dest_assets)
         shutil.copytree(cfg.assets_dir, dest_assets)
 
-    # Optional full-bleed PDF front cover page (enabled via `pdf_cover: true`)
     cover_image_rel = ""
     if cfg.pdf_cover:
-        cover_src = ensure_cover_image(cfg, work_dir)
+        cover_src = ensure_cover_image(cfg, cfg.build_dir / "_cover")
         cover_dest = work_dir / f"cover_front{cover_src.suffix.lower() or '.png'}"
         if cover_src.resolve() != cover_dest.resolve():
             shutil.copy2(cover_src, cover_dest)
@@ -57,7 +55,6 @@ def export_pdf(book: AssembledBook) -> Path:
         encoding="utf-8",
     )
 
-    # Convert Markdown to Typst markup via Pandoc
     body_typ = work_dir / "body.typ"
     p_conv = subprocess.run(
         [
@@ -75,7 +72,6 @@ def export_pdf(book: AssembledBook) -> Path:
     if p_conv.returncode != 0:
         raise RuntimeError(f"Pandoc 转 Typst 失败：{p_conv.stderr.strip()}")
 
-    # Clean up horizontalrule macro if Pandoc emits it
     body_text = body_typ.read_text(encoding="utf-8")
     main_typ = work_dir / "main.typ"
     main_typ.write_text(
@@ -102,7 +98,7 @@ def export_pdf(book: AssembledBook) -> Path:
 
     out_pdf = cfg.build_dir / f"{cfg.slug}-{cfg.paper}.pdf"
     p_typst = subprocess.run(
-        [typst_bin, "compile", str(main_typ), str(out_pdf)],
+        [typst_bin, "compile", *typst_font_args(cfg.root), str(main_typ), str(out_pdf)],
         capture_output=True,
         text=True,
     )

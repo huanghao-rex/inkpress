@@ -1,21 +1,26 @@
-"""Print-ready full cover wrap (Back + Spine + Front + Bleed/Trim/Fold Marks) via Typst."""
+"""Print-ready full cover wrap (Back + Spine + Front + Bleed/Wrap/Trim/Fold Marks) via Typst."""
 
 from __future__ import annotations
 
 import json
+import re
 import shutil
 import subprocess
 from pathlib import Path
 from typing import Any
 
+from PIL import Image, ImageFilter, ImageOps
 from pypdf import PdfReader
 
 from inkpress.assembler import AssembledBook
 from inkpress.exporters.cover import (
+    analyze_artwork_luminance,
     build_front_cover_panel_typst,
+    compute_cover_sha256,
     get_style_palette,
     typst_escape,
 )
+from inkpress.fonts import typst_font_args
 
 PAPER_TRIM_MM: dict[str, tuple[float, float]] = {
     "a5": (148.0, 210.0),
@@ -30,20 +35,65 @@ PAPER_CALIPER_MM: dict[int, float] = {
     120: 0.15,
 }
 
+# Independent industry-standard Case Laminate vs Paperback print geometry
+BINDING_SPECS: dict[str, dict[str, float]] = {
+    "paperback": {
+        "default_bleed_mm": 3.0,
+        "board_w_extra_mm": 0.0,
+        "board_h_extra_mm": 0.0,
+        "cover_board_mm": 0.5,
+        "hinge_mm": 5.0,
+    },
+    "hardcover": {
+        "default_bleed_mm": 15.0,  # outer case-laminate turn-in wrap
+        "board_w_extra_mm": 4.0,
+        "board_h_extra_mm": 6.0,
+        "cover_board_mm": 4.8,
+        "hinge_mm": 10.0,
+    },
+}
+
+HARDCOVER_MIN_PAGES = 72
+CJK_RE = re.compile(r"[\u4e00-\u9fff\u3400-\u4dbf]")
+
+
+def _has_cjk(text: str) -> bool:
+    return bool(CJK_RE.search(text))
+
+
+def resolve_spine_orientation(title: str, orientation: str = "auto") -> str:
+    """Resolve effective spine orientation ('zh-upright' | 'western-90')."""
+    if orientation == "zh-upright":
+        return "zh-upright"
+    if orientation == "western-90":
+        return "western-90"
+    return "zh-upright" if _has_cjk(title) else "western-90"
+
 
 def calculate_spine_mm(
     page_count: int,
     paper_gsm: int = 80,
     *,
     caliper_mm: float | None = None,
-    cover_board_mm: float = 0.5,
+    cover_board_mm: float | None = None,
+    binding: str = "paperback",
 ) -> float:
     """Calculate book spine thickness in millimeters.
 
     Formula: max(3.0, round((page_count / 2) * caliper + cover_board_mm, 2))
+    When `binding="hardcover"`, enforces `page_count >= 72` and defaults `cover_board_mm=4.8`.
     """
     if page_count <= 0:
         raise ValueError(f"内文总页数必须为正整数，当前值：{page_count}")
+
+    if binding not in BINDING_SPECS:
+        raise ValueError(f"不支持的装帧类型：{binding!r}，可选值：paperback, hardcover")
+
+    if binding == "hardcover" and page_count < HARDCOVER_MIN_PAGES:
+        raise ValueError(
+            f"精装（hardcover）模式要求内文总页数 ≥ {HARDCOVER_MIN_PAGES} 页，当前仅 {page_count} 页，"
+            "薄书无法在实体印厂正常包壳成脊，请改用 paperback 或扩充内文页数。"
+        )
 
     if caliper_mm is not None:
         if caliper_mm <= 0:
@@ -57,28 +107,88 @@ def calculate_spine_mm(
             )
         caliper = PAPER_CALIPER_MM[paper_gsm]
 
-    return max(3.0, round((page_count / 2.0) * caliper + cover_board_mm, 2))
+    board = (
+        float(cover_board_mm)
+        if cover_board_mm is not None
+        else BINDING_SPECS[binding]["cover_board_mm"]
+    )
+    return max(3.0, round((page_count / 2.0) * caliper + board, 2))
+
+
+def _build_spine_typst(
+    *,
+    title: str,
+    author: str,
+    spine_mm: float,
+    panel_h: float,
+    pal: dict[str, str],
+    orientation: str,
+) -> str:
+    """Build Typst spine text block: GB/T 11668 upright vertical CJK or 90-deg Western rotation."""
+    if spine_mm < 6.0:
+        return ""
+
+    effective = resolve_spine_orientation(title, orientation)
+    title_font_pt = round(min(max(spine_mm * 0.95, 7.2), 11.5), 1)
+    author_font_pt = round(min(max(title_font_pt * 0.78, 5.8), title_font_pt - 1.0), 1)
+
+    if effective == "zh-upright":
+        # Upright character-by-character vertical stack (GB/T 11668 — Chinese characters never lie sideways)
+        title_chars = [ch for ch in title.strip() if not ch.isspace()]
+        author_chars = [ch for ch in author.strip() if not ch.isspace()]
+        title_items = ", ".join(f'[{typst_escape(ch)}]' for ch in title_chars)
+        author_items = ", ".join(f'[{typst_escape(ch)}]' for ch in author_chars)
+        return f"""
+  #pad(top: 14mm, bottom: 14mm)[
+    #align(center)[
+      #text(font: serif-fonts, weight: "bold", size: {title_font_pt}pt, fill: rgb("{pal['ink']}"))[
+        #stack(dir: ttb, spacing: 1.6pt, {title_items})
+      ]
+      #v(1fr)
+      #text(font: sans-fonts, size: {author_font_pt}pt, fill: rgb("{pal['muted']}"))[
+        #stack(dir: ttb, spacing: 1.2pt, {author_items})
+      ]
+    ]
+  ]
+"""
+
+    title_esc = typst_escape(title)
+    author_esc = typst_escape(author)
+    return f"""
+  #align(center + horizon)[
+    #rotate(90deg, reflow: true)[
+      #box(width: {panel_h - 32:.2f}mm)[
+        #grid(
+          columns: (1fr, auto),
+          align: (left + horizon, right + horizon),
+          text(font: serif-fonts, weight: "bold", size: {title_font_pt}pt, fill: rgb("{pal['ink']}"), tracking: 0.06em)[{title_esc}],
+          text(font: sans-fonts, size: {author_font_pt}pt, fill: rgb("{pal['muted']}"))[{author_esc}],
+        )
+      ]
+    ]
+  ]
+"""
 
 
 def _build_trim_and_fold_marks_typst(
     *,
     bleed_mm: float,
-    trim_w: float,
-    trim_h: float,
+    panel_w: float,
+    panel_h: float,
     spine_mm: float,
+    hinge_mm: float = 0.0,
 ) -> str:
-    """Render trim and fold marks strictly inside the bleed margin without entering the trim area."""
+    """Render trim and fold marks strictly inside the outer bleed/wrap margin."""
     if bleed_mm < 1.0:
         return ""
 
-    # Keep a small safety gap before the actual trim line so marks never touch finished artwork
-    mark_len = min(round(bleed_mm * 0.65, 2), 2.2)
+    mark_len = min(round(bleed_mm * 0.60, 2), 4.5)
     left_x = bleed_mm
-    spine_left_x = bleed_mm + trim_w
-    spine_right_x = bleed_mm + trim_w + spine_mm
-    right_x = bleed_mm + trim_w + spine_mm + trim_w
+    spine_left_x = bleed_mm + panel_w
+    spine_right_x = bleed_mm + panel_w + spine_mm
+    right_x = bleed_mm + panel_w + spine_mm + panel_w
     top_y = bleed_mm
-    bottom_y = bleed_mm + trim_h
+    bottom_y = bleed_mm + panel_h
     total_w = right_x + bleed_mm
     total_h = bottom_y + bleed_mm
 
@@ -86,43 +196,90 @@ def _build_trim_and_fold_marks_typst(
     fold_stroke = '(paint: rgb("#888888"), thickness: 0.3pt, dash: "dashed")'
 
     lines = [
-        # Top-left corner trim marks
         f'place(top + left)[#line(start: ({left_x:.2f}mm, 0mm), end: ({left_x:.2f}mm, {mark_len:.2f}mm), stroke: {trim_stroke})]',
         f'place(top + left)[#line(start: (0mm, {top_y:.2f}mm), end: ({mark_len:.2f}mm, {top_y:.2f}mm), stroke: {trim_stroke})]',
-        # Top-right corner trim marks
         f'place(top + left)[#line(start: ({right_x:.2f}mm, 0mm), end: ({right_x:.2f}mm, {mark_len:.2f}mm), stroke: {trim_stroke})]',
         f'place(top + left)[#line(start: ({total_w - mark_len:.2f}mm, {top_y:.2f}mm), end: ({total_w:.2f}mm, {top_y:.2f}mm), stroke: {trim_stroke})]',
-        # Bottom-left corner trim marks
         f'place(top + left)[#line(start: ({left_x:.2f}mm, {total_h - mark_len:.2f}mm), end: ({left_x:.2f}mm, {total_h:.2f}mm), stroke: {trim_stroke})]',
         f'place(top + left)[#line(start: (0mm, {bottom_y:.2f}mm), end: ({mark_len:.2f}mm, {bottom_y:.2f}mm), stroke: {trim_stroke})]',
-        # Bottom-right corner trim marks
         f'place(top + left)[#line(start: ({right_x:.2f}mm, {total_h - mark_len:.2f}mm), end: ({right_x:.2f}mm, {total_h:.2f}mm), stroke: {trim_stroke})]',
         f'place(top + left)[#line(start: ({total_w - mark_len:.2f}mm, {bottom_y:.2f}mm), end: ({total_w:.2f}mm, {bottom_y:.2f}mm), stroke: {trim_stroke})]',
-        # Spine fold marks (top & bottom bleed only)
+        # Spine fold marks
         f'place(top + left)[#line(start: ({spine_left_x:.2f}mm, 0mm), end: ({spine_left_x:.2f}mm, {mark_len:.2f}mm), stroke: {fold_stroke})]',
         f'place(top + left)[#line(start: ({spine_right_x:.2f}mm, 0mm), end: ({spine_right_x:.2f}mm, {mark_len:.2f}mm), stroke: {fold_stroke})]',
         f'place(top + left)[#line(start: ({spine_left_x:.2f}mm, {total_h - mark_len:.2f}mm), end: ({spine_left_x:.2f}mm, {total_h:.2f}mm), stroke: {fold_stroke})]',
         f'place(top + left)[#line(start: ({spine_right_x:.2f}mm, {total_h - mark_len:.2f}mm), end: ({spine_right_x:.2f}mm, {total_h:.2f}mm), stroke: {fold_stroke})]',
     ]
+    if hinge_mm >= 8.0:
+        # Extra hardcover hinge crease guide ticks inside outer wrap only
+        hl = spine_left_x - hinge_mm
+        hr = spine_right_x + hinge_mm
+        hinge_stroke = '(paint: rgb("#AAAAAA"), thickness: 0.25pt, dash: "dotted")'
+        lines.extend([
+            f'place(top + left)[#line(start: ({hl:.2f}mm, 0mm), end: ({hl:.2f}mm, {mark_len:.2f}mm), stroke: {hinge_stroke})]',
+            f'place(top + left)[#line(start: ({hr:.2f}mm, 0mm), end: ({hr:.2f}mm, {mark_len:.2f}mm), stroke: {hinge_stroke})]',
+            f'place(top + left)[#line(start: ({hl:.2f}mm, {total_h - mark_len:.2f}mm), end: ({hl:.2f}mm, {total_h:.2f}mm), stroke: {hinge_stroke})]',
+            f'place(top + left)[#line(start: ({hr:.2f}mm, {total_h - mark_len:.2f}mm), end: ({hr:.2f}mm, {total_h:.2f}mm), stroke: {hinge_stroke})]',
+        ])
     return "\n".join(f"#{ln}" for ln in lines)
+
+
+def _prepare_back_mirror_artwork(src: Path, dest: Path, bg_hex: str) -> Path:
+    """Horizontally mirror artwork + gentle Gaussian blur + soft paper veil for back-cover continuity."""
+    h = bg_hex.lstrip("#")
+    bg_rgb = (int(h[0:2], 16), int(h[2:4], 16), int(h[4:6], 16))
+    with Image.open(src) as im:
+        mirrored = ImageOps.mirror(im.convert("RGB"))
+        blurred = mirrored.filter(ImageFilter.GaussianBlur(radius=14))
+        veil = Image.new("RGB", blurred.size, color=bg_rgb)
+        blended = Image.blend(blurred, veil, alpha=0.72)
+        blended.save(dest, format="PNG", optimize=True)
+    return dest
+
+
+def _check_effective_dpi(image_path: Path, target_w_mm: float, target_h_mm: float) -> float:
+    with Image.open(image_path) as im:
+        px_w, px_h = im.size
+    dpi_x = px_w / max(0.01, target_w_mm / 25.4)
+    dpi_y = px_h / max(0.01, target_h_mm / 25.4)
+    return round(min(dpi_x, dpi_y), 1)
+
+
+def _estimate_blurb_overflow(blurb_text: str, *, panel_w: float, panel_h: float, hinge_mm: float) -> bool:
+    """Check whether back-cover blurb risks colliding with the bottom-right 20mm barcode reservation box."""
+    usable_w_mm = max(60.0, panel_w - 16.0 - max(16.0, hinge_mm + 8.0))
+    # 9.2pt ≈ 3.25mm per CJK char
+    chars_per_line = max(12, int(usable_w_mm / 3.3))
+    lines = 0
+    for para in blurb_text.splitlines():
+        lines += max(1, (len(para.strip()) + chars_per_line - 1) // chars_per_line)
+    # Leading ~ 5.8mm per line; top header takes ~44mm; bottom barcode + gap needs ~48mm
+    est_height_mm = 44.0 + lines * 5.8
+    available_h_mm = panel_h - 48.0
+    return est_height_mm > available_h_mm
 
 
 def export_cover_wrap(
     book: AssembledBook,
     *,
     paper_gsm: int = 80,
-    bleed_mm: float = 3.0,
+    bleed_mm: float | None = None,
     pages: int | None = None,
     back_blurb: str = "",
     caliper_mm: float | None = None,
-    cover_board_mm: float = 0.5,
+    cover_board_mm: float | None = None,
+    binding: str | None = None,
+    spine_orientation: str | None = None,
 ) -> dict[str, Any]:
-    """Export a print-ready full cover wrap PDF (`build/<slug>-<paper>-wrap.pdf`)."""
-    typst_bin = shutil.which("typst")
-    if not typst_bin:
-        raise RuntimeError("未找到 typst，请先安装（macOS: brew install typst）")
-
+    """Export a print-ready full cover wrap PDF (`build/<slug>-<paper>-wrap.pdf`) with post-build verification."""
     cfg = book.config
+    eff_binding = (binding or cfg.binding or "paperback").strip().lower()
+    if eff_binding not in BINDING_SPECS:
+        raise ValueError(f"不支持的装帧类型：{eff_binding!r}")
+    spec = BINDING_SPECS[eff_binding]
+
+    eff_orientation = (spine_orientation or cfg.spine_orientation or "auto").strip().lower()
+
     if pages is not None:
         page_count = int(pages)
     else:
@@ -138,34 +295,75 @@ def export_cover_wrap(
         paper_gsm,
         caliper_mm=caliper_mm,
         cover_board_mm=cover_board_mm,
+        binding=eff_binding,
     )
+
+    typst_bin = shutil.which("typst")
+    if not typst_bin:
+        raise RuntimeError("未找到 typst，请先安装（macOS: brew install typst）")
     spine_text_enabled = spine_mm >= 6.0
+    resolved_spine_dir = resolve_spine_orientation(cfg.title, eff_orientation)
 
     trim_w, trim_h = PAPER_TRIM_MM.get(cfg.paper, PAPER_TRIM_MM["a5"])
-    bleed = max(0.0, float(bleed_mm))
-    total_width_mm = round(2.0 * bleed + trim_w + spine_mm + trim_w, 2)
-    total_height_mm = round(2.0 * bleed + trim_h, 2)
+    panel_w = round(trim_w + spec["board_w_extra_mm"], 2)
+    panel_h = round(trim_h + spec["board_h_extra_mm"], 2)
+    hinge_mm = spec["hinge_mm"]
+    bleed = max(0.0, float(bleed_mm if bleed_mm is not None else spec["default_bleed_mm"]))
+
+    total_width_mm = round(2.0 * bleed + panel_w + spine_mm + panel_w, 2)
+    total_height_mm = round(2.0 * bleed + panel_h, 2)
 
     work_dir = cfg.build_dir / "_cover_wrap"
     work_dir.mkdir(parents=True, exist_ok=True)
     cfg.build_dir.mkdir(parents=True, exist_ok=True)
 
-    # Check if user supplied a custom front cover
+    pal = get_style_palette(cfg.cover_style, series=cfg.series)
+    warnings: list[dict[str, str]] = []
+    effective_dpi: float | None = None
+
+    # Front cover source: custom `cover` > `cover_artwork` two-stage > pure vector panel
     custom_front_rel = ""
+    artwork_rel = ""
+    artwork_analysis: dict[str, Any] | None = None
+    back_artwork_rel = ""
+
     if cfg.cover:
         candidate = (cfg.root / cfg.cover).resolve()
         if candidate.is_file():
             dest_front = work_dir / f"front_cover{candidate.suffix.lower() or '.png'}"
             shutil.copy2(candidate, dest_front)
             custom_front_rel = dest_front.name
+            effective_dpi = _check_effective_dpi(candidate, panel_w + bleed, total_height_mm)
+    elif cfg.cover_artwork:
+        cand_art = (cfg.root / cfg.cover_artwork).resolve()
+        if cand_art.is_file():
+            dest_art = work_dir / f"front_artwork{cand_art.suffix.lower() or '.png'}"
+            shutil.copy2(cand_art, dest_art)
+            artwork_rel = dest_art.name
+            artwork_analysis = analyze_artwork_luminance(cand_art, scrim_mode=cfg.cover_scrim)
+            effective_dpi = _check_effective_dpi(cand_art, panel_w + bleed, total_height_mm)
+            back_dest = work_dir / "back_artwork.png"
+            _prepare_back_mirror_artwork(cand_art, back_dest, pal["bg"])
+            back_artwork_rel = back_dest.name
 
-    pal = get_style_palette(cfg.cover_style)
+    if effective_dpi is not None and effective_dpi < 300.0:
+        msg = f"通封底图实效分辨率偏低（{effective_dpi:.1f} DPI < 300 DPI），印厂印刷可能模糊"
+        warnings.append({"code": "WRAP-LOW-DPI", "message": msg})
+        if cfg.checks.strict:
+            raise ValueError(f"[WRAP-LOW-DPI] {msg}")
+
     blurb_text = (
         back_blurb.strip()
         or cfg.description.strip()
         or cfg.subtitle.strip()
         or f"《{cfg.title}》由 {cfg.author} 著，使用 Inkpress（墨印）单源出版构建。"
     )
+    if _estimate_blurb_overflow(blurb_text, panel_w=panel_w, panel_h=panel_h, hinge_mm=hinge_mm):
+        msg = "封底简介文字偏长，存在撞击右下角条码预留框（40×20mm）风险，建议精简至 180 字以内"
+        warnings.append({"code": "WRAP-BARCODE-OVERLAP", "message": msg})
+        if cfg.checks.strict:
+            raise ValueError(f"[WRAP-BARCODE-OVERLAP] {msg}")
+
     blurb_esc = typst_escape(blurb_text)
     title_esc = typst_escape(cfg.title)
     author_esc = typst_escape(cfg.author)
@@ -180,53 +378,60 @@ def export_cover_wrap(
     )
     isbn_label_esc = typst_escape(isbn_label)
 
-    # Spine vertical text block (disabled automatically when spine_mm < 6.0)
-    if spine_text_enabled:
-        spine_font_pt = round(min(spine_mm * 0.52, 9.2), 1)
-        spine_content_typst = f"""
-  #align(center + horizon)[
-    #rotate(90deg, reflow: true)[
-      #box(width: {trim_h - 32:.2f}mm)[
-        #grid(
-          columns: (1fr, auto),
-          align: (left + horizon, right + horizon),
-          text(font: serif-fonts, weight: "bold", size: {spine_font_pt}pt, fill: rgb("{pal['ink']}"), tracking: 0.06em)[{title_esc}],
-          text(font: sans-fonts, size: {max(6.2, round(spine_font_pt * 0.82, 1))}pt, fill: rgb("{pal['muted']}"))[{author_esc}],
-        )
-      ]
-    ]
-  ]
-"""
-    else:
-        spine_content_typst = ""
+    spine_content_typst = _build_spine_typst(
+        title=cfg.title,
+        author=cfg.author,
+        spine_mm=spine_mm,
+        panel_h=panel_h,
+        pal=pal,
+        orientation=eff_orientation,
+    )
 
-    # Front cover zone (right panel)
-    front_x = bleed + trim_w + spine_mm
+    front_x = bleed + panel_w + spine_mm
     if custom_front_rel:
         front_panel_typst = f"""
 #place(top + left, dx: {front_x:.2f}mm, dy: 0mm)[
-  #image("{typst_escape(custom_front_rel)}", width: {trim_w + bleed:.2f}mm, height: {total_height_mm:.2f}mm, fit: "cover")
+  #image("{typst_escape(custom_front_rel)}", width: {panel_w + bleed:.2f}mm, height: {total_height_mm:.2f}mm, fit: "cover")
 ]
 """
     else:
-        vector_front = build_front_cover_panel_typst(cfg, width_mm=trim_w, height_mm=trim_h)
+        vector_front = build_front_cover_panel_typst(
+            cfg,
+            width_mm=panel_w,
+            height_mm=panel_h,
+            bleed_top=bleed,
+            bleed_right=bleed,
+            bleed_bottom=bleed,
+            hinge_left_mm=hinge_mm,
+            artwork_rel=artwork_rel,
+            artwork_analysis=artwork_analysis,
+        )
         front_panel_typst = f"""
-#place(top + left, dx: {front_x:.2f}mm, dy: {bleed:.2f}mm)[
+#place(top + left, dx: {front_x:.2f}mm, dy: 0mm)[
   #{vector_front.strip()}
 ]
 """
 
+    back_bg_typst = (
+        f'#place(top + left, dx: 0mm, dy: 0mm)[#image("{typst_escape(back_artwork_rel)}", width: {panel_w + bleed:.2f}mm, height: {total_height_mm:.2f}mm, fit: "cover")]'
+        if back_artwork_rel
+        else ""
+    )
+
+    back_pad_right = round(max(16.0, hinge_mm + 8.0), 2)
     marks_typst = _build_trim_and_fold_marks_typst(
         bleed_mm=bleed,
-        trim_w=trim_w,
-        trim_h=trim_h,
+        panel_w=panel_w,
+        panel_h=panel_h,
         spine_mm=spine_mm,
+        hinge_mm=hinge_mm,
     )
 
     wrap_typ_path = work_dir / "wrap.typ"
     wrap_typ_path.write_text(
-        f"""// Auto-generated by Inkpress (墨印) v0.4 Print Cover Wrap Engine
+        f"""// Auto-generated by Inkpress (墨印) v0.5 Print Cover Wrap Engine
 #let serif-fonts = (
+  (name: "Cormorant Garamond", covers: "latin-in-cjk"),
   (name: "Georgia", covers: "latin-in-cjk"),
   "Noto Serif CJK SC",
   "Songti SC",
@@ -234,6 +439,7 @@ def export_cover_wrap(
 #let kai-fonts = (
   (name: "Georgia", covers: "latin-in-cjk"),
   "LXGW WenKai",
+  "Zhuque Fangsong",
   "Kaiti SC",
   "Noto Serif CJK SC",
 )
@@ -254,10 +460,11 @@ def export_cover_wrap(
 )
 #set text(lang: "zh", region: "cn", cjk-latin-spacing: auto)
 
-// === 1. Left Zone: Back Cover ===
+// === 1. Left Zone: Back Cover (with bleed-aware mirrored artwork if configured) ===
+{back_bg_typst}
 #place(top + left, dx: {bleed:.2f}mm, dy: {bleed:.2f}mm)[
-  #box(width: {trim_w:.2f}mm, height: {trim_h:.2f}mm, clip: true)[
-    #pad(left: 16mm, right: 16mm, top: 24mm, bottom: 16mm)[
+  #box(width: {panel_w:.2f}mm, height: {panel_h:.2f}mm, clip: true)[
+    #pad(left: 16mm, right: {back_pad_right:.2f}mm, top: 24mm, bottom: 16mm)[
       #set par(first-line-indent: 0pt, justify: true, leading: 0.8em)
       #rect(width: 18mm, height: 2pt, fill: rgb("{pal['accent']}"))
       #v(7mm)
@@ -294,7 +501,7 @@ def export_cover_wrap(
               #line(length: 84%, stroke: 0.5pt + rgb("#9CA3AF"))
               #v(2pt)
               #text(font: sans-fonts, size: 5.6pt, fill: rgb("#6B7280"))[
-                {cfg.paper.upper()} · {page_count}P · SPINE {spine_mm:.2f}mm
+                {cfg.paper.upper()} · {eff_binding.upper()} · {page_count}P · {spine_mm:.2f}mm
               ]
             ]
           ]
@@ -304,56 +511,98 @@ def export_cover_wrap(
   ]
 ]
 
-// === 2. Center Zone: Spine ===
-#place(top + left, dx: {bleed + trim_w:.2f}mm, dy: {bleed:.2f}mm)[
+// === 2. Center Zone: Spine (full height including bleed/wrap) ===
+#place(top + left, dx: {bleed + panel_w:.2f}mm, dy: 0mm)[
   #box(
     width: {spine_mm:.2f}mm,
-    height: {trim_h:.2f}mm,
+    height: {total_height_mm:.2f}mm,
     fill: rgb("{pal['surface']}"),
     clip: true,
   )[
+    #pad(top: {bleed:.2f}mm, bottom: {bleed:.2f}mm)[
 {spine_content_typst}
+    ]
   ]
 ]
 
-// === 3. Right Zone: Front Cover ===
+// === 3. Right Zone: Front Cover (bleed-aware full extension) ===
 {front_panel_typst}
 
-// === 4. Bleed-only Trim & Fold Marks ===
+// === 4. Outer Bleed/Wrap-only Trim, Fold & Hinge Marks ===
 {marks_typst}
 """,
         encoding="utf-8",
     )
 
     out_pdf = cfg.build_dir / f"{cfg.slug}-{cfg.paper}-wrap.pdf"
+    font_flags = typst_font_args(cfg.root)
     proc = subprocess.run(
-        [typst_bin, "compile", str(wrap_typ_path), str(out_pdf)],
+        [typst_bin, "compile", *font_flags, str(wrap_typ_path), str(out_pdf)],
         capture_output=True,
         text=True,
     )
     if proc.returncode != 0:
         raise RuntimeError(f"Typst 编译印刷通封 PDF 失败：{proc.stderr.strip()}")
 
+    # Post-build Hard Gate: verify exact PDF page count & mediabox mm via pypdf
+    reader = PdfReader(str(out_pdf))
+    if len(reader.pages) != 1:
+        raise RuntimeError(f"印刷通封 PDF 必须严格为 1 页，当前为 {len(reader.pages)} 页")
+    box = reader.pages[0].mediabox
+    actual_w_mm = round(float(box.width) * 25.4 / 72.0, 2)
+    actual_h_mm = round(float(box.height) * 25.4 / 72.0, 2)
+    if abs(actual_w_mm - total_width_mm) > 0.3 or abs(actual_h_mm - total_height_mm) > 0.3:
+        raise RuntimeError(
+            f"通封 PDF 物理尺寸校验失败：期望 {total_width_mm:.2f}×{total_height_mm:.2f}mm，"
+            f"实际 mediabox {actual_w_mm:.2f}×{actual_h_mm:.2f}mm（允许误差 ±0.3mm）"
+        )
+
+    # Render a lightweight PNG preview for the 4-in-1 contact sheet
+    preview_png = work_dir / "wrap-preview.png"
+    subprocess.run(
+        [typst_bin, "compile", *font_flags, "--format", "png", "--ppi", "120", str(wrap_typ_path), str(preview_png)],
+        capture_output=True,
+        text=True,
+    )
+
+    cover_sha = compute_cover_sha256(cfg)
     result: dict[str, Any] = {
         "path": out_pdf,
+        "preview_png": preview_png if preview_png.is_file() else None,
         "pages": page_count,
+        "binding": eff_binding,
         "spine_mm": spine_mm,
+        "hinge_mm": hinge_mm,
+        "bleed_mm": bleed,
         "total_width_mm": total_width_mm,
         "total_height_mm": total_height_mm,
+        "actual_width_mm": actual_w_mm,
+        "actual_height_mm": actual_h_mm,
         "spine_text_enabled": spine_text_enabled,
+        "spine_orientation": resolved_spine_dir,
+        "effective_dpi": effective_dpi,
+        "warnings": warnings,
+        "cover_sha256": cover_sha,
     }
 
-    # Record sidecar metadata for `inkpress status` fingerprint tracking
     meta_sidecar = {
         "manuscript_sha256": book.manuscript_sha256,
+        "cover_sha256": cover_sha,
         "pages": page_count,
         "paper_gsm": paper_gsm,
+        "binding": eff_binding,
         "bleed_mm": bleed,
+        "hinge_mm": hinge_mm,
         "spine_mm": spine_mm,
         "total_width_mm": total_width_mm,
         "total_height_mm": total_height_mm,
+        "actual_width_mm": actual_w_mm,
+        "actual_height_mm": actual_h_mm,
         "spine_text_enabled": spine_text_enabled,
+        "spine_orientation": resolved_spine_dir,
         "cover_style": cfg.cover_style,
+        "effective_dpi": effective_dpi,
+        "warnings": warnings,
     }
     (work_dir / "wrap-meta.json").write_text(
         json.dumps(meta_sidecar, ensure_ascii=False, indent=2) + "\n",

@@ -1,4 +1,4 @@
-"""Multi-target build fingerprint alignment checker (`inkpress status`)."""
+"""Multi-target build fingerprint alignment checker (`inkpress status`) with cover_sha256 tracking."""
 
 from __future__ import annotations
 
@@ -13,6 +13,7 @@ from pypdf import PdfReader
 
 from inkpress.assembler import assemble_book
 from inkpress.config import load_book_config
+from inkpress.exporters.cover import compute_cover_sha256
 
 HTML_META_SHA_RE = re.compile(
     r'<meta\s+name="inkpress-manuscript-sha256"\s+content="([0-9a-fA-F]{12,64})"\s*/?>'
@@ -37,6 +38,7 @@ class BookStatusReport:
     manuscript_sha256: str
     chapter_count: int
     total_cjk_chars: int
+    cover_sha256: str = ""
     items: list[ArtifactStatus] = field(default_factory=list)
 
     @property
@@ -86,6 +88,7 @@ def inspect_book_status(
     cfg = load_book_config(book_dir)
     book = assemble_book(cfg)
     live_sha = book.manuscript_sha256
+    live_cover_sha = compute_cover_sha256(cfg)
     newest_chapter_mtime = max(ch.abs_path.stat().st_mtime for ch in book.chapters)
 
     items: list[ArtifactStatus] = []
@@ -117,6 +120,29 @@ def inspect_book_status(
                 detail="尚未运行 check 或 build",
             )
         )
+
+    # 1b. Cover metadata (progressive disclosure: only shown when cover-meta.json exists)
+    cover_meta_path = cfg.build_dir / "_cover" / "cover-meta.json"
+    if cover_meta_path.is_file():
+        try:
+            cm = json.loads(cover_meta_path.read_text(encoding="utf-8"))
+            rec_cover_sha = str(cm.get("cover_sha256", ""))
+            cover_fresh = _sha_matches(live_cover_sha, rec_cover_sha)
+            size_desc = f"{cm.get('width', '?')}×{cm.get('height', '?')} {cm.get('color_mode', '')}".strip()
+            items.append(
+                ArtifactStatus(
+                    name="cover",
+                    state="IN-SYNC" if cover_fresh else "STALE",
+                    path=_rel_display(cover_meta_path, cfg.root),
+                    detail=(
+                        f"{size_desc} · cover_sha={rec_cover_sha[:12] or 'N/A'}"
+                        + ("" if cover_fresh else "（封面配置或底图已变更，需重建）")
+                    ),
+                    recorded_sha256=rec_cover_sha,
+                )
+            )
+        except Exception:
+            pass
 
     # 2. PDF
     pdf_path = cfg.build_dir / f"{cfg.slug}-{cfg.paper}.pdf"
@@ -150,16 +176,18 @@ def inspect_book_status(
             )
         )
 
-    # 2b. Print Cover Wrap (progressive disclosure: only shown when wrap PDF exists)
+    # 2b. Print Cover Wrap (checks both manuscript_sha256 and cover_sha256)
     wrap_path = cfg.build_dir / f"{cfg.slug}-{cfg.paper}-wrap.pdf"
     if wrap_path.is_file():
         wrap_meta_path = cfg.build_dir / "_cover_wrap" / "wrap-meta.json"
         wrap_sha = ""
+        wrap_cover_sha = ""
         spine_desc = ""
         if wrap_meta_path.is_file():
             try:
                 wm = json.loads(wrap_meta_path.read_text(encoding="utf-8"))
                 wrap_sha = str(wm.get("manuscript_sha256", ""))
+                wrap_cover_sha = str(wm.get("cover_sha256", ""))
                 if wm.get("spine_mm") is not None:
                     spine_desc = f"书脊 {wm['spine_mm']}mm · "
             except Exception:
@@ -167,15 +195,25 @@ def inspect_book_status(
 
         ref_sha = wrap_sha or preflight_sha
         if ref_sha:
-            wrap_fresh = _sha_matches(live_sha, ref_sha) and wrap_path.stat().st_mtime >= newest_chapter_mtime - 1.0
+            ms_fresh = _sha_matches(live_sha, ref_sha) and wrap_path.stat().st_mtime >= newest_chapter_mtime - 1.0
         else:
-            wrap_fresh = wrap_path.stat().st_mtime >= newest_chapter_mtime
+            ms_fresh = wrap_path.stat().st_mtime >= newest_chapter_mtime
+        cov_fresh = _sha_matches(live_cover_sha, wrap_cover_sha) if wrap_cover_sha else True
+        wrap_fresh = ms_fresh and cov_fresh
+
+        if wrap_fresh:
+            wrap_detail = f"{spine_desc}已对齐最新手稿与封面"
+        elif not cov_fresh:
+            wrap_detail = f"{spine_desc}封面配置/底图已变更（cover_sha 漂移），需重新生成通封"
+        else:
+            wrap_detail = f"{spine_desc}落后于最新手稿，需重新生成通封"
+
         items.append(
             ArtifactStatus(
                 name="cover-wrap",
                 state="IN-SYNC" if wrap_fresh else "STALE",
                 path=_rel_display(wrap_path, cfg.root),
-                detail=f"{spine_desc}{'已对齐最新手稿' if wrap_fresh else '落后于最新手稿，需重新生成通封'}",
+                detail=wrap_detail,
                 recorded_sha256=ref_sha,
             )
         )
@@ -231,20 +269,28 @@ def inspect_book_status(
             )
         )
 
-    # 4b. Web huanghao bundle
+    # 4b. Web huanghao bundle (checks both manuscript_sha256 and cover_sha256)
     hh_manifest_path = cfg.build_dir / "web" / "huanghao" / "manifest.json"
     hh_md_path = cfg.build_dir / "web" / "huanghao" / f"{cfg.slug}.md"
     hh_sha = ""
     if hh_manifest_path.is_file():
         hh = json.loads(hh_manifest_path.read_text(encoding="utf-8"))
         hh_sha = str(hh.get("manuscript_sha256", ""))
-        matched = _sha_matches(live_sha, hh_sha)
+        hh_cover_sha = str(hh.get("cover_sha256", ""))
+        ms_ok = _sha_matches(live_sha, hh_sha)
+        cov_ok = _sha_matches(live_cover_sha, hh_cover_sha) if hh_cover_sha else True
+        matched = ms_ok and cov_ok
+        detail = f"sha={hh_sha[:12] or 'N/A'}"
+        if hh_cover_sha:
+            detail += f" · cover={hh_cover_sha[:12]}"
+            if not cov_ok:
+                detail += "（封面已漂移）"
         items.append(
             ArtifactStatus(
                 name="web:huanghao",
                 state="IN-SYNC" if matched else "STALE",
                 path=_rel_display(hh_manifest_path, cfg.root),
-                detail=f"sha={hh_sha[:12] or 'N/A'}",
+                detail=detail,
                 recorded_sha256=hh_sha,
             )
         )
@@ -349,6 +395,7 @@ def inspect_book_status(
         book_slug=cfg.slug,
         book_root=str(cfg.root),
         manuscript_sha256=live_sha,
+        cover_sha256=live_cover_sha,
         chapter_count=len(book.chapters),
         total_cjk_chars=book.total_cjk_chars,
         items=items,
@@ -358,14 +405,21 @@ def inspect_book_status(
 def render_status_table(report: BookStatusReport) -> str:
     lines = [
         f"Inkpress 多端指纹状态 · 《{report.book_title}》({report.book_slug})",
-        f"当前源稿 SHA-256：{report.manuscript_sha256[:16]}（{report.chapter_count} 章 · {report.total_cjk_chars:,} 中文字）",
-        "-" * 88,
+        (
+            f"当前源稿 SHA-256：{report.manuscript_sha256[:16]} · "
+            f"封面指纹：{report.cover_sha256[:16]}（{report.chapter_count} 章 · {report.total_cjk_chars:,} 中文字）"
+        ),
+        "-" * 92,
         f"{'产物':<16} | {'状态':<9} | {'路径':<32} | 说明",
-        "-" * 88,
+        "-" * 92,
     ]
     for item in report.items:
         lines.append(f"{item.name:<16} | {item.state:<9} | {item.path:<32} | {item.detail}")
-    lines.append("-" * 88)
-    summary = "存在过期产物（STALE），建议重新运行 inkpress build / sync-site" if report.has_stale else "全部已构建产物均与当前手稿对齐"
+    lines.append("-" * 92)
+    summary = (
+        "存在过期产物（STALE），建议重新运行 inkpress build / cover-wrap / sync-site"
+        if report.has_stale
+        else "全部已构建产物均与当前手稿和封面配置对齐"
+    )
     lines.append(f"总览：{summary}")
     return "\n".join(lines)

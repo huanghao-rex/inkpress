@@ -1,4 +1,4 @@
-"""Web exporter supporting both huanghao.ink direct sync package and standalone HTML reader."""
+"""Web exporter supporting huanghao.ink sync bundle and pure-CSS 3D standalone HTML reader."""
 
 from __future__ import annotations
 
@@ -6,29 +6,100 @@ import html
 import json
 import shutil
 from pathlib import Path
+from typing import Any
 
 from markdown_it import MarkdownIt
 from mdit_py_plugins.footnote import footnote_plugin
+from pypdf import PdfReader
 
 from inkpress.assembler import AssembledBook, resolve_root_relative_links
 from inkpress.exporters import resolve_theme_dir
-from inkpress.exporters.cover import ensure_cover_image
+from inkpress.exporters.cover import (
+    build_cover_contact_sheet,
+    compute_cover_sha256,
+    ensure_cover_image,
+    export_share_card,
+)
+from inkpress.exporters.cover_wrap import calculate_spine_mm
+
+
+def _resolve_spine_and_pages(book: AssembledBook) -> tuple[float | None, int | None, dict[str, Any] | None]:
+    """Read real spine_mm and pages from wrap-meta.json or built PDF if available."""
+    cfg = book.config
+    wrap_meta_path = cfg.build_dir / "_cover_wrap" / "wrap-meta.json"
+    if wrap_meta_path.is_file():
+        try:
+            wm = json.loads(wrap_meta_path.read_text(encoding="utf-8"))
+            spine = float(wm["spine_mm"]) if wm.get("spine_mm") is not None else None
+            pages = int(wm["pages"]) if wm.get("pages") is not None else None
+            return spine, pages, wm
+        except Exception:
+            pass
+
+    pdf_path = cfg.build_dir / f"{cfg.slug}-{cfg.paper}.pdf"
+    if pdf_path.is_file():
+        try:
+            pages = len(PdfReader(str(pdf_path)).pages)
+            spine = calculate_spine_mm(pages, 80, binding="paperback")
+            return spine, pages, None
+        except Exception:
+            pass
+
+    return None, None, None
+
+
+def _spine_mm_to_px(spine_mm: float | None) -> int:
+    """Map real spine_mm linearly to CSS 3D thickness (10px-26px; default 14px when unknown)."""
+    if spine_mm is None:
+        return 14
+    px = round(10.0 + max(0.0, spine_mm - 3.0) * 0.65)
+    return max(10, min(26, px))
+
+
+def _ensure_cover_suite(book: AssembledBook) -> dict[str, Path]:
+    """Ensure cover PNG/WebP, 1200x630 share card, and 4-in-1 contact sheet exist in build/_cover."""
+    cfg = book.config
+    cover_dir = cfg.build_dir / "_cover"
+    cover_png = ensure_cover_image(cfg, cover_dir)
+    cover_webp = cover_dir / f"{cfg.slug}-cover.webp"
+    share_paths = export_share_card(cfg, cover_png, cover_dir)
+
+    wrap_preview = cfg.build_dir / "_cover_wrap" / "wrap-preview.png"
+    _, _, wrap_meta = _resolve_spine_and_pages(book)
+    contact_sheet = build_cover_contact_sheet(
+        cfg,
+        cover_dir,
+        cover_path=cover_png,
+        share_path=share_paths["png"],
+        wrap_preview_path=wrap_preview if wrap_preview.is_file() else None,
+        wrap_meta=wrap_meta,
+    )
+    return {
+        "cover_png": cover_png,
+        "cover_webp": cover_webp,
+        "share_png": share_paths["png"],
+        "share_webp": share_paths["webp"],
+        "contact_sheet": contact_sheet,
+    }
 
 
 def export_web(book: AssembledBook) -> dict[str, Path]:
     cfg = book.config
     outputs: dict[str, Path] = {}
+    suite = _ensure_cover_suite(book)
+    outputs["contact_sheet"] = suite["contact_sheet"]
 
     if cfg.web_mode in ("huanghao", "both"):
-        outputs["huanghao_dir"] = _export_huanghao_bundle(book)
+        outputs["huanghao_dir"] = _export_huanghao_bundle(book, suite=suite)
     if cfg.web_mode in ("standalone", "both"):
-        outputs["standalone_html"] = _export_standalone_html(book)
+        outputs["standalone_html"] = _export_standalone_html(book, suite=suite)
 
     return outputs
 
 
-def _export_huanghao_bundle(book: AssembledBook) -> Path:
+def _export_huanghao_bundle(book: AssembledBook, *, suite: dict[str, Path] | None = None) -> Path:
     cfg = book.config
+    suite = suite or _ensure_cover_suite(book)
     out_dir = cfg.build_dir / "web" / "huanghao"
     out_dir.mkdir(parents=True, exist_ok=True)
 
@@ -46,6 +117,24 @@ def _export_huanghao_bundle(book: AssembledBook) -> Path:
     md_path = out_dir / f"{cfg.slug}.md"
     md_path.write_text(full_md, encoding="utf-8")
 
+    dest_assets = out_dir / "assets"
+    if cfg.assets_dir.is_dir():
+        if dest_assets.exists():
+            shutil.rmtree(dest_assets)
+        shutil.copytree(cfg.assets_dir, dest_assets)
+    else:
+        dest_assets.mkdir(parents=True, exist_ok=True)
+
+    cover_webp_rel = f"assets/{cfg.slug}-cover.webp"
+    share_webp_rel = f"assets/{cfg.slug}-share.webp"
+    if suite["cover_webp"].is_file():
+        shutil.copy2(suite["cover_webp"], out_dir / cover_webp_rel)
+    if suite["share_webp"].is_file():
+        shutil.copy2(suite["share_webp"], out_dir / share_webp_rel)
+
+    spine_mm, pages, _ = _resolve_spine_and_pages(book)
+    cover_sha = compute_cover_sha256(cfg)
+
     manifest = {
         "schema": "inkpress-huanghao-v1",
         "slug": cfg.slug,
@@ -55,7 +144,14 @@ def _export_huanghao_bundle(book: AssembledBook) -> Path:
         "version": cfg.version,
         "date": cfg.date,
         "license": cfg.license,
+        "series": cfg.series,
+        "binding": cfg.binding,
+        "pages": pages,
+        "spine_mm": spine_mm,
         "manuscript_sha256": book.manuscript_sha256,
+        "cover_sha256": cover_sha,
+        "cover_webp": cover_webp_rel,
+        "share_webp": share_webp_rel,
         "cjk_chars": book.total_cjk_chars,
         "latin_words": book.total_latin_words,
         "target_file": f"content/library/{cfg.slug}.md",
@@ -68,18 +164,12 @@ def _export_huanghao_bundle(book: AssembledBook) -> Path:
         json.dumps(manifest, ensure_ascii=False, indent=2) + "\n",
         encoding="utf-8",
     )
-
-    if cfg.assets_dir.is_dir():
-        dest_assets = out_dir / "assets"
-        if dest_assets.exists():
-            shutil.rmtree(dest_assets)
-        shutil.copytree(cfg.assets_dir, dest_assets)
-
     return out_dir
 
 
-def _export_standalone_html(book: AssembledBook) -> Path:
+def _export_standalone_html(book: AssembledBook, *, suite: dict[str, Path] | None = None) -> Path:
     cfg = book.config
+    suite = suite or _ensure_cover_suite(book)
     theme_dir = resolve_theme_dir(cfg)
     theme_vars = (theme_dir / "web.css").read_text(encoding="utf-8") if (theme_dir / "web.css").is_file() else ""
 
@@ -93,13 +183,16 @@ def _export_standalone_html(book: AssembledBook) -> Path:
     else:
         dest_assets.mkdir(parents=True, exist_ok=True)
 
-    # Copy publication cover into standalone/assets/cover.<ext>
-    cover_src = ensure_cover_image(cfg, cfg.build_dir / "_cover")
+    cover_src = suite["cover_png"]
     cover_ext = cover_src.suffix.lower() or ".png"
     cover_dest = dest_assets / f"cover{cover_ext}"
     if cover_src.resolve() != cover_dest.resolve():
         shutil.copy2(cover_src, cover_dest)
     cover_rel = f"assets/{cover_dest.name}"
+
+    spine_mm, _, _ = _resolve_spine_and_pages(book)
+    thickness_px = _spine_mm_to_px(spine_mm)
+    thickness_half_px = round(thickness_px / 2.0, 1)
 
     md = MarkdownIt("gfm-like", {"html": False, "typographer": True, "linkify": False}).use(footnote_plugin)
 
@@ -302,22 +395,76 @@ main {{ max-width: 740px; width: 100%; margin: 0 auto; padding: 48px 32px 96px; 
 header.book-head {{
   display: flex;
   align-items: flex-start;
-  gap: 28px;
+  gap: 32px;
   border-bottom: 1px solid var(--border);
-  padding-bottom: 28px;
+  padding-bottom: 30px;
   margin-bottom: 40px;
 }}
+/* Pure CSS 3D hardcover book volume (zero JS, thickness driven by --book3d-thickness) */
 .book-head-cover {{
-  flex: 0 0 132px;
+  flex: 0 0 144px;
+  perspective: 900px;
+  padding: 6px 10px 10px 0;
+}}
+.book3d-volume {{
+  position: relative;
+  width: 132px;
+  aspect-ratio: 2 / 3;
+  transform-style: preserve-3d;
+  transform: rotateY(-18deg);
+  transition: transform 0.35s cubic-bezier(0.22, 1, 0.36, 1);
+}}
+.book-head-cover:hover .book3d-volume {{
+  transform: rotateY(-5deg) translateY(-3px);
+}}
+.book3d-volume::before {{
+  content: "";
+  position: absolute;
+  top: 3px;
+  bottom: 3px;
+  right: 0;
+  width: var(--book3d-thickness, 14px);
+  background: repeating-linear-gradient(
+    90deg,
+    #f7f3ea 0px,
+    #f7f3ea 1px,
+    #e5dfd2 1px,
+    #e5dfd2 2px
+  );
+  border-top: 1px solid rgba(28, 27, 25, 0.14);
+  border-bottom: 1px solid rgba(28, 27, 25, 0.14);
+  transform-origin: right center;
+  transform: rotateY(90deg) translateX(var(--book3d-thickness-half, 7px));
+  pointer-events: none;
+}}
+.book3d-volume::after {{
+  content: "";
+  position: absolute;
+  inset: 0;
+  border-radius: 2px 5px 5px 2px;
+  background: #232220;
+  transform: translateZ(calc(var(--book3d-thickness, 14px) * -1));
+  box-shadow: 10px 14px 26px rgba(0, 0, 0, 0.22);
+  pointer-events: none;
 }}
 .book-head-cover img {{
+  position: relative;
+  z-index: 2;
   display: block;
   width: 132px;
   aspect-ratio: 2 / 3;
   object-fit: cover;
-  border-radius: 4px;
+  border-radius: 2px 5px 5px 2px;
   border: 1px solid var(--border);
-  box-shadow: 0 8px 20px rgba(0, 0, 0, 0.12);
+  backface-visibility: hidden;
+  box-shadow: inset 8px 0 12px rgba(0, 0, 0, 0.08);
+}}
+@media (prefers-reduced-motion: reduce) {{
+  .book3d-volume,
+  .book-head-cover:hover .book3d-volume {{
+    transform: none;
+    transition: none;
+  }}
 }}
 .book-head-meta {{
   flex: 1 1 auto;
@@ -349,8 +496,8 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
   main {{ padding: 28px 20px 64px; }}
   header.book-head {{ flex-direction: column; align-items: center; text-align: center; gap: 18px; }}
   header.book-head p {{ text-align: center; }}
-  .book-head-cover {{ flex: 0 0 auto; }}
-  .book-head-cover img {{ width: 112px; }}
+  .book-head-cover {{ flex: 0 0 auto; padding: 6px 0 10px; }}
+  .book3d-volume, .book-head-cover img {{ width: 112px; }}
 }}
   </style>
 </head>
@@ -387,7 +534,9 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
   <main>
     <header class="book-head">
       <div class="book-head-cover">
-        <img src="{html.escape(cover_rel)}" alt="{html.escape(cfg.title)} 封面" loading="eager">
+        <div class="book3d-volume" style="--book3d-thickness: {thickness_px}px; --book3d-thickness-half: {thickness_half_px}px;">
+          <img src="{html.escape(cover_rel)}" alt="{html.escape(cfg.title)} 封面" loading="eager">
+        </div>
       </div>
       <div class="book-head-meta">
         <h1>{html.escape(cfg.title)}</h1>
@@ -484,7 +633,6 @@ footer {{ margin-top: 64px; padding-top: 20px; border-top: 1px solid var(--borde
         sections.forEach(function(sec) {{ observer.observe(sec); }});
       }}
 
-      // Full-text native search (zero external dependencies)
       const searchInput = document.getElementById('searchInput');
       const searchClear = document.getElementById('searchClear');
       const searchMeta = document.getElementById('searchMeta');

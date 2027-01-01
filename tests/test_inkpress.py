@@ -656,3 +656,443 @@ def test_v04_spine_calculation_cover_wrap_cli_and_status(tmp_path: Path, capsys)
     payload2 = json.loads(capsys.readouterr().out)
     states2 = {item["name"]: item["state"] for item in payload2["items"]}
     assert states2["cover-wrap"] == "STALE"
+
+
+"""Inkpress v0.5.0 unit tests — appended to tests/test_inkpress.py."""
+
+import json
+import shutil
+import subprocess
+from pathlib import Path
+
+import pypdf
+import pytest
+import yaml
+from PIL import Image
+
+from inkpress.assembler import assemble_book
+from inkpress.checks import PreflightReport
+from inkpress.checks.preflight import run_preflight_checks
+from inkpress.config import load_book_config
+from inkpress.exporters.cover import (
+    SERIES_ACCENTS,
+    _normalize_to_rgb_png,
+    analyze_artwork_luminance,
+    build_cover_contact_sheet,
+    build_front_cover_panel_typst,
+    compute_cover_sha256,
+    ensure_cover_image,
+    export_share_card,
+)
+from inkpress.exporters.cover_wrap import (
+    _build_spine_typst,
+    _check_effective_dpi,
+    _estimate_blurb_overflow,
+    calculate_spine_mm,
+    export_cover_wrap,
+    resolve_spine_orientation,
+)
+from inkpress.exporters.web_export import export_web
+from inkpress.fonts import FontAsset, resolve_typst_font_paths, sync_fonts
+from inkpress.status import inspect_book_status
+from inkpress.sync import parse_library_ts_media_paths, sync_huanghao_site
+
+
+def _make_v05_sample_book(
+    tmp_path: Path,
+    extra_yaml: dict | None = None,
+    chapter_text: str = "# 第一章 现场\n\n这是用于验证 Inkpress v0.5.0 的真实中文测试章节。\n",
+) -> Path:
+    book_dir = tmp_path / "sample-book"
+    (book_dir / "chapters").mkdir(parents=True)
+    (book_dir / "assets").mkdir(parents=True)
+    cfg = {
+        "title": "先到现场",
+        "subtitle": "在 AI 时代如何做真实交付",
+        "author": "黄昊 Rex",
+        "slug": "xian-dao-xian-chang",
+        "version": "1.0.0",
+        "language": "zh-CN",
+        "paper": "a5",
+        "theme": "editorial-a5",
+        "cover_style": "editorial",
+    }
+    if extra_yaml:
+        cfg.update(extra_yaml)
+    (book_dir / "book.yaml").write_text(
+        yaml.safe_dump(cfg, allow_unicode=True, sort_keys=False),
+        encoding="utf-8",
+    )
+    (book_dir / "chapters" / "01-intro.md").write_text(chapter_text, encoding="utf-8")
+    return book_dir
+
+
+def _make_pdf_with_mediabox_mm(path: Path, width_mm: float, height_mm: float, pages: int = 1) -> Path:
+    writer = pypdf.PdfWriter()
+    w_pt = width_mm * 72.0 / 25.4
+    h_pt = height_mm * 72.0 / 25.4
+    for _ in range(pages):
+        writer.add_blank_page(width=w_pt, height=h_pt)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    with path.open("wb") as fh:
+        writer.write(fh)
+    return path
+
+
+def test_v05_config_six_semantic_fields_and_enum_validation(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(
+        tmp_path,
+        extra_yaml={
+            "cover_artwork": "assets/art.png",
+            "cover_title_lines": ["先到", "现场"],
+            "cover_scrim": "dark",
+            "series": "practice",
+            "binding": "hardcover",
+            "cover_pattern": "architectural-grid",
+            "spine_orientation": "zh-upright",
+        },
+    )
+    cfg = load_book_config(book_dir)
+    assert cfg.cover_artwork == "assets/art.png"
+    assert cfg.cover_title_lines == ["先到", "现场"]
+    assert cfg.cover_scrim == "dark"
+    assert cfg.series == "practice"
+    assert cfg.binding == "hardcover"
+    assert cfg.cover_pattern == "architectural-grid"
+    assert cfg.spine_orientation == "zh-upright"
+
+    for field_name, bad_value in [
+        ("cover_scrim", "diagonal"),
+        ("series", "unknown-series"),
+        ("binding", "spiral"),
+        ("cover_pattern", "polka-dots"),
+        ("spine_orientation", "upside-down"),
+    ]:
+        bad_dir = _make_v05_sample_book(tmp_path / f"bad-{field_name}", extra_yaml={field_name: bad_value})
+        with pytest.raises(ValueError):
+            load_book_config(bad_dir)
+
+
+def test_v05_artwork_wcag_scrim_rgb_normalization_and_series_pattern(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book_dir = _make_v05_sample_book(
+        tmp_path,
+        extra_yaml={
+            "cover_artwork": "assets/art.png",
+            "cover_title_lines": ["先到", "现场"],
+            "cover_scrim": "auto",
+            "series": "learning",
+            "cover_pattern": "series-motif",
+        },
+    )
+    art_path = book_dir / "assets" / "art.png"
+    # Top bright white (245), bottom deep slate (22) — RGBA input with odd size
+    im = Image.new("RGBA", (1199, 1798), (22, 26, 32, 255))
+    top_patch = Image.new("RGBA", (1199, 720), (245, 245, 245, 255))
+    im.paste(top_patch, (0, 0))
+    im.save(art_path)
+
+    analysis = analyze_artwork_luminance(art_path, scrim_mode="auto")
+    assert analysis["top_luminance"] > analysis["bottom_luminance"]
+    assert analysis["scrim_mode"] in {"light", "dark"}
+    assert analysis["estimated_contrast"] >= 4.5
+
+    # Verify strict 1600x2400 pure RGB PNG normalization (eliminates RGBA & 1199x1798 drift)
+    raw_out = tmp_path / "raw_rgba.png"
+    Image.new("RGBA", (1199, 1798), (20, 40, 60, 200)).save(raw_out)
+    norm_size = _normalize_to_rgb_png(raw_out, target_size=(1600, 2400))
+    assert norm_size == (1600, 2400)
+    with Image.open(raw_out) as check_im:
+        assert check_im.size == (1600, 2400)
+        assert check_im.mode == "RGB"
+
+    # Two-stage artwork cover generation with Typst mocked away -> Pillow compositing outputs 1600x2400 RGB
+    cfg = load_book_config(book_dir)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+    cover_png = ensure_cover_image(cfg, book_dir / "build" / "_cover")
+    with Image.open(cover_png) as out_im:
+        assert out_im.size == (1600, 2400)
+        assert out_im.mode == "RGB"
+    assert (cover_png.with_suffix(".webp")).is_file()
+
+    # Deterministic Typst front cover panel with series accent & subtle pattern
+    t1 = build_front_cover_panel_typst(cfg, bleed_top=3.0, bleed_right=3.0, bleed_bottom=3.0)
+    t2 = build_front_cover_panel_typst(cfg, bleed_top=3.0, bleed_right=3.0, bleed_bottom=3.0)
+    assert t1 == t2
+    assert SERIES_ACCENTS["learning"] in t1
+
+
+def test_v05_share_card_1200x630_and_contact_sheet(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book_dir = _make_v05_sample_book(
+        tmp_path,
+        extra_yaml={
+            "series": "admissions",
+            "cover_tagline": "给普通家庭的清醒升学指南",
+        },
+    )
+    cfg = load_book_config(book_dir)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+
+    cover_dir = book_dir / "build" / "_cover"
+    cover_png = ensure_cover_image(cfg, cover_dir)
+    share_paths = export_share_card(cfg, cover_png, cover_dir)
+    share_png = share_paths["png"]
+    share_webp = share_paths["webp"]
+
+    assert share_png.is_file()
+    assert share_webp.is_file()
+    with Image.open(share_png) as sim:
+        assert sim.size == (1200, 630)
+        assert sim.mode == "RGB"
+
+    sheet_path = build_cover_contact_sheet(cfg, cover_dir, cover_path=cover_png, share_path=share_png)
+    assert sheet_path.is_file()
+    with Image.open(sheet_path) as cim:
+        assert cim.mode == "RGB"
+        assert cim.size[0] >= 1200 and cim.size[1] >= 800
+
+
+def test_v05_spine_orientation_chinese_upright_vs_english_rotated() -> None:
+    assert resolve_spine_orientation("认知跃迁", "auto") == "zh-upright"
+    assert resolve_spine_orientation("Systems Thinking", "auto") == "western-90"
+    assert resolve_spine_orientation("Systems Thinking", "zh-upright") == "zh-upright"
+
+    pal = {"bg": "#F6F2EA", "ink": "#181818", "accent": "#8B2E2E", "muted": "#66605A"}
+    zh_typ = _build_spine_typst(
+        title="认知跃迁", author="黄昊", spine_mm=12.0, panel_h=210.0, pal=pal, orientation="zh-upright"
+    )
+    en_typ = _build_spine_typst(
+        title="Systems Thinking", author="Rex", spine_mm=12.0, panel_h=210.0, pal=pal, orientation="western-90"
+    )
+
+    # Chinese upright vertical spine stacks characters vertically without 90deg block rotation
+    assert "stack(dir: ttb" in zh_typ
+    assert "rotate(90deg" not in zh_typ
+    # English spine uses standard 90deg clockwise rotation
+    assert "rotate(90deg" in en_typ
+
+
+def test_v05_hardcover_geometry_and_min_pages_gate(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(tmp_path, extra_yaml={"binding": "hardcover", "paper": "a5"})
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+
+    # Hardcover physical gate: < 72 pages must raise ValueError before calling Typst
+    with pytest.raises(ValueError, match="72"):
+        export_cover_wrap(book, pages=64, binding="hardcover")
+
+    # Valid hardcover spine calculation (includes 4.8mm board thickness)
+    spine = calculate_spine_mm(160, paper_gsm=80, binding="hardcover")
+    expected_spine = max(3.0, round((160 / 2) * 0.10 + 4.8, 2))
+    assert spine == pytest.approx(expected_spine)
+
+
+def test_v05_cover_wrap_postbuild_mediabox_barcode_and_dpi_gates(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book_dir = _make_v05_sample_book(
+        tmp_path,
+        extra_yaml={"paper": "a5", "binding": "paperback", "cover_artwork": "assets/lowres.png"},
+    )
+    lowres = book_dir / "assets" / "lowres.png"
+    Image.new("RGB", (600, 900), (40, 50, 60)).save(lowres)
+
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+
+    dpi = _check_effective_dpi(lowres, target_w_mm=148.0, target_h_mm=210.0)
+    assert dpi < 300.0
+    assert _estimate_blurb_overflow("这是一段极长的封底文案。" * 80, panel_w=148.0, panel_h=210.0, hinge_mm=0.0)
+
+    # Mock typst binary to emit an intentionally wrong-sized PDF (+5mm width drift) -> must raise RuntimeError
+    monkeypatch.setattr(shutil, "which", lambda cmd: "/usr/bin/typst" if cmd == "typst" else None)
+
+    def _fake_run(cmd, **_kw):
+        out_pdf = Path(cmd[-1])
+        if out_pdf.suffix == ".pdf":
+            _make_pdf_with_mediabox_mm(out_pdf, 320.0, 216.0, pages=1)
+        elif out_pdf.suffix == ".png":
+            Image.new("RGB", (1600, 2400), (30, 40, 50)).save(out_pdf)
+        return subprocess.CompletedProcess(cmd, 0, stdout="", stderr="")
+
+    monkeypatch.setattr(subprocess, "run", _fake_run)
+    with pytest.raises(RuntimeError, match="尺寸公差|MediaBox|mm"):
+        export_cover_wrap(book, pages=160)
+
+
+def test_v05_preflight_dual_cover_and_title_lines_mismatch(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(
+        tmp_path,
+        extra_yaml={
+            "cover": "assets/custom.png",
+            "cover_artwork": "assets/art.png",
+            "cover_title_lines": ["完全不同的", "错乱书名"],
+        },
+    )
+    Image.new("RGB", (1600, 2400), (30, 40, 50)).save(book_dir / "assets" / "custom.png")
+    Image.new("RGB", (1600, 2400), (50, 60, 70)).save(book_dir / "assets" / "art.png")
+
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    report = PreflightReport(
+        book_title=cfg.title,
+        book_slug=cfg.slug,
+        manuscript_sha256=book.manuscript_sha256,
+        chapter_count=len(book.chapters),
+        total_cjk_chars=book.total_cjk_chars,
+        total_latin_words=book.total_latin_words,
+    )
+    run_preflight_checks(book, report)
+
+    levels_by_code = {i.code: i.level for i in report.items}
+    assert levels_by_code.get("COVER-PRIORITY") == "WARN"
+    assert levels_by_code.get("COVER-TITLE-LINES-MISMATCH") == "ERROR"
+    assert levels_by_code.get("COVER-KDP-HINT") == "INFO"
+
+
+def test_v05_cover_sha256_change_triggers_status_stale(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(tmp_path, extra_yaml={"cover_artwork": "assets/art.png"})
+    art = book_dir / "assets" / "art.png"
+    Image.new("RGB", (1600, 2400), (20, 30, 40)).save(art)
+
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    cover_sha_before = compute_cover_sha256(cfg)
+
+    cover_dir = book_dir / "build" / "_cover"
+    cover_dir.mkdir(parents=True)
+    (cover_dir / "cover.png").write_bytes(b"fake-png")
+    (cover_dir / "cover-meta.json").write_text(
+        json.dumps({"cover_sha256": cover_sha_before}), encoding="utf-8"
+    )
+    web_dir = book_dir / "build" / "web" / "huanghao"
+    web_dir.mkdir(parents=True)
+    (web_dir / f"{cfg.slug}.md").write_text("demo", encoding="utf-8")
+    (web_dir / "manifest.json").write_text(
+        json.dumps(
+            {
+                "manuscript_sha256": book.manuscript_sha256,
+                "cover_sha256": cover_sha_before,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    st_fresh = inspect_book_status(book_dir)
+    by_name_fresh = {a.name: a.state for a in st_fresh.items}
+    assert by_name_fresh["cover"] == "IN-SYNC"
+    assert by_name_fresh["web:huanghao"] == "IN-SYNC"
+
+    # Modify artwork bytes -> cover_sha256 drifts -> status becomes STALE
+    Image.new("RGB", (1600, 2400), (200, 120, 60)).save(art)
+    st_stale = inspect_book_status(book_dir)
+    by_name_stale = {a.name: a.state for a in st_stale.items}
+    assert by_name_stale["cover"] == "STALE"
+    assert by_name_stale["web:huanghao"] == "STALE"
+    assert st_stale.has_stale
+
+
+def test_v05_fonts_three_layer_offline_resolution_and_sha256_rejection(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(tmp_path)
+    book_fonts = book_dir / "fonts"
+    book_fonts.mkdir(parents=True)
+    (book_fonts / "dummy.otf").write_bytes(b"OTTO" + b"\x00" * 16)
+
+    cache_dir = tmp_path / "font-cache"
+    cache_dir.mkdir(parents=True)
+    (cache_dir / "cached.otf").write_bytes(b"OTTO" + b"\x00" * 16)
+
+    # 3-layer offline resolution: project fonts -> user cache -> system (zero network!)
+    paths = resolve_typst_font_paths(book_dir, cache_dir=cache_dir)
+    assert paths[0] == book_fonts.resolve()
+    assert cache_dir.resolve() in paths
+
+    # Strict SHA-256 verification failure must reject and leave no broken file
+    pinned = (
+        FontAsset(
+            id="test-font",
+            family="Test Serif",
+            filename="TestSerif.otf",
+            url="https://example.invalid/TestSerif.otf",
+            sha256="a" * 64,
+        ),
+    )
+    bad_cache = tmp_path / "bad-sync"
+    with pytest.raises(ValueError, match="SHA-256"):
+        sync_fonts(cache_dir=bad_cache, manifest=pinned, fetcher=lambda _u, _t: b"corrupted-font")
+    assert not (bad_cache / "TestSerif.otf").exists()
+
+
+def test_v05_sync_site_with_covers_parses_library_ts_dry_run(tmp_path: Path) -> None:
+    book_dir = _make_v05_sample_book(tmp_path)
+    cfg = load_book_config(book_dir)
+
+    web_dir = book_dir / "build" / "web" / "huanghao"
+    (web_dir / "assets").mkdir(parents=True)
+    (web_dir / f"{cfg.slug}.md").write_text("# 同步正文\n", encoding="utf-8")
+    (web_dir / "assets" / f"{cfg.slug}-cover.webp").write_bytes(b"WEBP-COVER-DATA")
+    (web_dir / "assets" / f"{cfg.slug}-share.webp").write_bytes(b"WEBP-SHARE-DATA")
+    (web_dir / "manifest.json").write_text(
+        json.dumps({
+            "schema": "inkpress-huanghao-v1",
+            "slug": cfg.slug,
+            "markdown_file": f"{cfg.slug}.md",
+            "cover_webp": f"assets/{cfg.slug}-cover.webp",
+            "share_webp": f"assets/{cfg.slug}-share.webp",
+            "manuscript_sha256": "abc123",
+        }),
+        encoding="utf-8",
+    )
+
+    site_root = tmp_path / "website"
+    (site_root / "content" / "library").mkdir(parents=True)
+    (site_root / "public" / "books").mkdir(parents=True)
+    (site_root / "lib").mkdir(parents=True)
+    library_ts = site_root / "lib" / "library.ts"
+    library_ts.write_text(
+        """
+export const LIBRARY_BOOKS = [
+  {
+    slug: "xian-dao-xian-chang",
+    title: "先到现场",
+    coverImage: "/books/xian-dao-xian-chang-cover-20270101.webp",
+    shareImage: "/books/xian-dao-xian-chang-share-20270101.webp",
+  },
+];
+""",
+        encoding="utf-8",
+    )
+
+    parsed = parse_library_ts_media_paths(library_ts, cfg.slug)
+    assert parsed["coverImage"] == "/books/xian-dao-xian-chang-cover-20270101.webp"
+    assert parsed["shareImage"] == "/books/xian-dao-xian-chang-share-20270101.webp"
+
+    result = sync_huanghao_site(book_dir, site_root, dry_run=True, sync_covers=True)
+    dests = {item.kind: item.target_file for item in result.cover_items}
+    assert dests["coverImage"] == site_root / "public" / "books" / "xian-dao-xian-chang-cover-20270101.webp"
+    assert dests["shareImage"] == site_root / "public" / "books" / "xian-dao-xian-chang-share-20270101.webp"
+    assert not dests["coverImage"].exists()
+    assert not dests["shareImage"].exists()
+
+
+def test_v05_standalone_html_3d_book_thickness_and_backward_compat(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    book_dir = _make_v05_sample_book(tmp_path)
+    cfg = load_book_config(book_dir)
+    book = assemble_book(cfg)
+    monkeypatch.setattr(shutil, "which", lambda _cmd: None)
+
+    out = export_web(book)
+    html_text = out["standalone_html"].read_text(encoding="utf-8")
+
+    # Backward compatibility with v0.4 test assertions
+    assert 'class="book-head-cover"' in html_text
+    assert 'src="assets/cover.png"' in html_text
+    # New v0.5 pure CSS 3D book volume
+    assert "--book3d-thickness:" in html_text
+    assert "book3d-volume" in html_text
+    assert "prefers-reduced-motion" in html_text

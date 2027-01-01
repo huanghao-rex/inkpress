@@ -9,6 +9,11 @@ from typing import Any
 import yaml
 
 VALID_COVER_STYLES = ("editorial", "swiss-grid", "bold-nonfiction")
+VALID_COVER_SCRIMS = ("auto", "light", "dark", "none")
+VALID_SERIES = ("", "learning", "admissions", "practice", "decisions")
+VALID_BINDINGS = ("paperback", "hardcover")
+VALID_COVER_PATTERNS = ("none", "series-motif", "architectural-grid", "seal-frame")
+VALID_SPINE_ORIENTATIONS = ("auto", "zh-upright", "western-90")
 
 
 @dataclass
@@ -43,6 +48,14 @@ class BookConfig:
     cover_style: str = "editorial"  # "editorial" | "swiss-grid" | "bold-nonfiction"
     cover_tagline: str = ""
     pdf_cover: bool = False
+    # v0.5.0 — 6 high-frequency semantic cover fields + spine_orientation
+    cover_artwork: str | None = None
+    cover_title_lines: list[str] = field(default_factory=list)
+    cover_scrim: str = "auto"  # "auto" | "light" | "dark" | "none"
+    series: str = ""  # "" | "learning" | "admissions" | "practice" | "decisions"
+    binding: str = "paperback"  # "paperback" | "hardcover"
+    cover_pattern: str = "none"  # "none" | "series-motif" | "architectural-grid" | "seal-frame"
+    spine_orientation: str = "auto"  # "auto" | "zh-upright" | "western-90"
     theme: str = "editorial-a5"
     paper: str = "a5"
     pad_even_pages: bool = True
@@ -76,6 +89,13 @@ def _discover_chapters(book_dir: Path) -> list[str]:
     ]
 
 
+def _validate_enum(field_name: str, value: str, allowed: tuple[str, ...]) -> str:
+    if value not in allowed:
+        opts = ", ".join(repr(x) for x in allowed)
+        raise ValueError(f"book.yaml 中的 {field_name} 无效：{value!r}，可选值：{opts}")
+    return value
+
+
 def load_book_config(book_dir: Path) -> BookConfig:
     book_dir = book_dir.resolve()
     cfg_path = book_dir / "book.yaml"
@@ -97,11 +117,44 @@ def load_book_config(book_dir: Path) -> BookConfig:
     elif not isinstance(chapters, list):
         raise ValueError("book.yaml 中的 chapters 必须是文件路径列表")
 
-    cover_style = str(raw.get("cover_style", "editorial")).strip().lower() or "editorial"
-    if cover_style not in VALID_COVER_STYLES:
-        raise ValueError(
-            f"book.yaml 中的 cover_style 无效：{cover_style!r}，可选值：{', '.join(VALID_COVER_STYLES)}"
-        )
+    cover_style = _validate_enum(
+        "cover_style",
+        str(raw.get("cover_style", "editorial")).strip().lower() or "editorial",
+        VALID_COVER_STYLES,
+    )
+    cover_scrim = _validate_enum(
+        "cover_scrim",
+        str(raw.get("cover_scrim", "auto")).strip().lower() or "auto",
+        VALID_COVER_SCRIMS,
+    )
+    series = _validate_enum(
+        "series",
+        str(raw.get("series", "")).strip().lower(),
+        VALID_SERIES,
+    )
+    binding = _validate_enum(
+        "binding",
+        str(raw.get("binding", "paperback")).strip().lower() or "paperback",
+        VALID_BINDINGS,
+    )
+    cover_pattern = _validate_enum(
+        "cover_pattern",
+        str(raw.get("cover_pattern", "none")).strip().lower() or "none",
+        VALID_COVER_PATTERNS,
+    )
+    spine_orientation = _validate_enum(
+        "spine_orientation",
+        str(raw.get("spine_orientation", "auto")).strip().lower() or "auto",
+        VALID_SPINE_ORIENTATIONS,
+    )
+
+    raw_title_lines = raw.get("cover_title_lines")
+    if raw_title_lines is None:
+        cover_title_lines: list[str] = []
+    elif isinstance(raw_title_lines, list):
+        cover_title_lines = [str(line) for line in raw_title_lines]
+    else:
+        raise ValueError("book.yaml 中的 cover_title_lines 必须是字符串列表")
 
     checks_raw = raw.get("checks") or {}
     checks = CheckConfig(
@@ -122,6 +175,13 @@ def load_book_config(book_dir: Path) -> BookConfig:
     cover_val = raw.get("cover")
     cover_str = str(cover_val).strip() if cover_val is not None and str(cover_val).strip() else None
 
+    artwork_val = raw.get("cover_artwork")
+    artwork_str = (
+        str(artwork_val).strip()
+        if artwork_val is not None and str(artwork_val).strip()
+        else None
+    )
+
     return BookConfig(
         root=book_dir,
         title=title,
@@ -140,6 +200,13 @@ def load_book_config(book_dir: Path) -> BookConfig:
         cover_style=cover_style,
         cover_tagline=str(raw.get("cover_tagline", "")).strip(),
         pdf_cover=bool(raw.get("pdf_cover", False)),
+        cover_artwork=artwork_str,
+        cover_title_lines=cover_title_lines,
+        cover_scrim=cover_scrim,
+        series=series,
+        binding=binding,
+        cover_pattern=cover_pattern,
+        spine_orientation=spine_orientation,
         theme=str(raw.get("theme", "editorial-a5")).strip(),
         paper=str(raw.get("paper", "a5")).strip().lower(),
         pad_even_pages=bool(raw.get("pad_even_pages", True)),

@@ -113,7 +113,6 @@ def _load_glossary_rules(book_root: Path) -> list[GlossaryRule] | None:
 def _check_glossary(book: AssembledBook, report: PreflightReport) -> None:
     rules = _load_glossary_rules(book.config.root)
     if rules is None:
-        # Progressive disclosure: stay completely silent when no glossary.yaml is present
         return
 
     cfg = book.config.checks
@@ -163,7 +162,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
         for lineno, line in _iter_non_code_lines(ch.body):
             loc = f"{ch.rel_path}:{lineno}"
 
-            # 1. Heading skip check
             hm = ATX_HEADING_RE.match(line)
             if hm:
                 level = len(hm.group(1))
@@ -179,7 +177,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
             else:
                 non_heading_parts.append(line)
 
-            # 2. Footnote definitions & references (outside inline code)
             dm = FOOTNOTE_DEF_RE.match(line)
             if dm:
                 fid = dm.group(1).strip()
@@ -192,7 +189,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
                 for rm in FOOTNOTE_REF_RE.finditer(clean_line):
                     footnote_refs.setdefault(rm.group(1).strip(), []).append(loc)
 
-        # 3. Empty chapter check (substantive content outside headings)
         substantive_text = HTML_COMMENT_RE.sub("", "\n".join(non_heading_parts))
         cjk_count = len(CJK_CHAR_RE.findall(substantive_text))
         latin_count = len(WORD_RE.findall(substantive_text))
@@ -206,7 +202,6 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
                 ch.rel_path,
             )
 
-    # 4. Orphan footnotes across the book
     for fid, locs in footnote_refs.items():
         if fid not in footnote_defs:
             issues += 1
@@ -231,32 +226,33 @@ def _check_structure(book: AssembledBook, report: PreflightReport) -> None:
         report.add("PASS", "STRUCT-OK", "出版结构体检通过（标题层级、章节正文与脚注引用完整）")
 
 
-def _check_cover(book: AssembledBook, report: PreflightReport) -> None:
-    """Validate custom cover image when configured in `book.yaml`."""
+def _validate_cover_image_asset(
+    book: AssembledBook,
+    report: PreflightReport,
+    *,
+    rel_path: str,
+    label: str,
+) -> None:
     cfg = book.config
-    if not cfg.checks.cover or not cfg.cover:
-        # Progressive disclosure: silent skip when no custom cover is configured
-        return
-
-    cover_path = (cfg.root / cfg.cover).resolve()
-    if not cover_path.is_file():
+    img_path = (cfg.root / rel_path).resolve()
+    if not img_path.is_file():
         report.add(
             "ERROR",
             "COVER-MISSING",
-            f"自定义封面文件不存在：`{cfg.cover}`",
+            f"{label}文件不存在：`{rel_path}`",
             "book.yaml",
         )
         return
 
     try:
-        with Image.open(cover_path) as im:
+        with Image.open(img_path) as im:
             im.load()
             width, height = im.size
     except Exception as exc:
         report.add(
             "ERROR",
             "COVER-INVALID",
-            f"自定义封面图片无法解码（`{cfg.cover}`）：{exc}",
+            f"{label}图片无法解码（`{rel_path}`）：{exc}",
             "book.yaml",
         )
         return
@@ -270,8 +266,8 @@ def _check_cover(book: AssembledBook, report: PreflightReport) -> None:
         report.add(
             level,
             "COVER-LOW-RES",
-            f"自定义封面分辨率偏低（{width}×{height}px，出版建议 ≥ 1000×1500px）",
-            cfg.cover,
+            f"{label}分辨率偏低（{width}×{height}px，出版建议 ≥ 1000×1500px）",
+            rel_path,
         )
 
     if not (0.55 <= ratio <= 0.85):
@@ -279,17 +275,66 @@ def _check_cover(book: AssembledBook, report: PreflightReport) -> None:
         report.add(
             "WARN",
             "COVER-ASPECT",
-            f"自定义封面宽高比异常（{ratio:.2f}，竖版书封建议在 0.55–0.85 之间，理想 2:3 ≈ 0.67）",
-            cfg.cover,
+            f"{label}宽高比异常（{ratio:.2f}，竖版书封建议在 0.55–0.85 之间，理想 2:3 ≈ 0.67）",
+            rel_path,
         )
 
     if issues == 0:
         report.add(
             "PASS",
             "COVER-OK",
-            f"自定义封面体检通过（{width}×{height}px，宽高比 {ratio:.2f}）",
-            cfg.cover,
+            f"{label}体检通过（{width}×{height}px，宽高比 {ratio:.2f}）",
+            rel_path,
         )
+        if width < 1600 or height < 2560:
+            report.add(
+                "INFO",
+                "COVER-KDP-HINT",
+                f"提示：{label}当前 {width}×{height}px，如需上架 Amazon KDP 推荐准备 1600×2560px（1:1.6）母版",
+                rel_path,
+            )
+
+
+def _check_cover(book: AssembledBook, report: PreflightReport) -> None:
+    """Validate `cover`, `cover_artwork`, and `cover_title_lines` when configured in `book.yaml`."""
+    cfg = book.config
+    if not cfg.checks.cover:
+        return
+
+    # 1. Validate explicit semantic title line breaks if configured
+    if cfg.cover_title_lines:
+        if any(not str(line).strip() for line in cfg.cover_title_lines):
+            report.add(
+                "ERROR",
+                "COVER-TITLE-LINES-INVALID",
+                "cover_title_lines 存在空白行，请移除空行后再构建",
+                "book.yaml",
+            )
+        else:
+            joined = re.sub(r"\s+", "", "".join(cfg.cover_title_lines))
+            expected = re.sub(r"\s+", "", cfg.title)
+            if joined != expected:
+                report.add(
+                    "ERROR",
+                    "COVER-TITLE-LINES-MISMATCH",
+                    f"cover_title_lines 拼接文本（{joined!r}）与 title（{expected!r}）不一致，请检查漏字或错字",
+                    "book.yaml",
+                )
+
+    # 2. Warn when both `cover` and `cover_artwork` are set simultaneously
+    if cfg.cover and cfg.cover_artwork:
+        report.add(
+            "WARN",
+            "COVER-PRIORITY",
+            f"同时配置了 cover（`{cfg.cover}`）与 cover_artwork（`{cfg.cover_artwork}`）：构建时 cover 优先于 cover_artwork",
+            "book.yaml",
+        )
+
+    # Progressive disclosure: stay silent when neither cover nor cover_artwork is set
+    if cfg.cover:
+        _validate_cover_image_asset(book, report, rel_path=cfg.cover, label="自定义封面")
+    if cfg.cover_artwork:
+        _validate_cover_image_asset(book, report, rel_path=cfg.cover_artwork, label="无字封面底图")
 
 
 def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
