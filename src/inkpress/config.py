@@ -18,6 +18,7 @@ VALID_COVER_PATTERNS = ("none", "series-motif", "architectural-grid", "seal-fram
 VALID_SPINE_ORIENTATIONS = ("auto", "zh-upright", "western-90")
 VALID_CONFIG_FONT_PRESETS = ("", *VALID_FONT_PRESETS)
 VALID_EPUB_EMBED_MODES = ("none", "accent", "full")
+VALID_PROFILES = ("default", "kdp")
 
 
 @dataclass
@@ -73,6 +74,9 @@ class BookConfig:
     web_mode: str = "both"  # "huanghao" | "standalone" | "both"
     checks: CheckConfig = field(default_factory=CheckConfig)
     plugins: dict[str, Any] = field(default_factory=dict)
+    # Publishing profile ("default" | "kdp") & KDP-specific metadata/specs
+    profile: str = "default"
+    kdp: dict[str, Any] = field(default_factory=dict)
 
     @property
     def effective_font_preset(self) -> str:
@@ -170,6 +174,14 @@ def load_book_config(book_dir: Path) -> BookConfig:
         str(raw.get("epub_embed_fonts", "none")).strip().lower() or "none",
         VALID_EPUB_EMBED_MODES,
     )
+    profile = _validate_enum(
+        "profile",
+        str(raw.get("profile", "default")).strip().lower() or "default",
+        VALID_PROFILES,
+    )
+    raw_kdp = raw.get("kdp") or {}
+    if not isinstance(raw_kdp, dict):
+        raise ValueError("book.yaml 中的 kdp 字段必须是 YAML 映射（key-value）")
 
     raw_title_lines = raw.get("cover_title_lines")
     if raw_title_lines is None:
@@ -241,4 +253,6 @@ def load_book_config(book_dir: Path) -> BookConfig:
         web_mode=str(raw.get("web_mode", "both")).strip().lower(),
         checks=checks,
         plugins=dict(raw.get("plugins") or {}),
+        profile=profile,
+        kdp=dict(raw_kdp),
     )

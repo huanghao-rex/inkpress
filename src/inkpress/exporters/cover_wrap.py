@@ -22,6 +22,12 @@ from inkpress.exporters.cover import (
 )
 from inkpress.font_presets import render_typst_fonts_module
 from inkpress.fonts import typst_font_args
+from inkpress.kdp import (
+    INCH_TO_MM,
+    KdpCoverGeometry,
+    calculate_kdp_cover_geometry,
+    render_kdp_proof_overlay,
+)
 
 PAPER_TRIM_MM: dict[str, tuple[float, float]] = {
     "a5": (148.0, 210.0),
@@ -124,9 +130,11 @@ def _build_spine_typst(
     panel_h: float,
     pal: dict[str, str],
     orientation: str,
+    allow_spine_text: bool | None = None,
 ) -> str:
     """Build Typst spine text block: GB/T 11668 upright vertical CJK or 90-deg Western rotation."""
-    if spine_mm < 6.0:
+    enabled = (spine_mm >= 6.0) if allow_spine_text is None else bool(allow_spine_text)
+    if not enabled:
         return ""
 
     effective = resolve_spine_orientation(title, orientation)
@@ -271,15 +279,23 @@ def export_cover_wrap(
     cover_board_mm: float | None = None,
     binding: str | None = None,
     spine_orientation: str | None = None,
+    profile: str | None = None,
+    paper_type: str | None = None,
 ) -> dict[str, Any]:
     """Export a print-ready full cover wrap PDF (`build/<slug>-<paper>-wrap.pdf`) with post-build verification."""
     cfg = book.config
+    eff_profile = (profile or cfg.profile or "default").strip().lower()
     eff_binding = (binding or cfg.binding or "paperback").strip().lower()
     if eff_binding not in BINDING_SPECS:
         raise ValueError(f"不支持的装帧类型：{eff_binding!r}")
     spec = BINDING_SPECS[eff_binding]
 
     eff_orientation = (spine_orientation or cfg.spine_orientation or "auto").strip().lower()
+    eff_paper_type = (
+        paper_type
+        or str(cfg.kdp.get("paper_type", "bw_white"))
+        or "bw_white"
+    ).strip().lower()
 
     if pages is not None:
         page_count = int(pages)
@@ -291,35 +307,53 @@ def export_cover_wrap(
             )
         page_count = len(PdfReader(str(pdf_path)).pages)
 
-    spine_mm = calculate_spine_mm(
-        page_count,
-        paper_gsm,
-        caliper_mm=caliper_mm,
-        cover_board_mm=cover_board_mm,
-        binding=eff_binding,
-    )
-
     typst_bin = shutil.which("typst")
     if not typst_bin:
         raise RuntimeError("未找到 typst，请先安装（macOS: brew install typst）")
-    spine_text_enabled = spine_mm >= 6.0
+
+    kdp_geom: KdpCoverGeometry | None = None
+    warnings: list[dict[str, str]] = []
+
+    if eff_profile == "kdp":
+        kdp_geom = calculate_kdp_cover_geometry(
+            trim=cfg.paper,
+            page_count=page_count,
+            binding=eff_binding,
+            paper_type=eff_paper_type,
+        )
+        spine_mm = kdp_geom.spine_mm
+        spine_text_enabled = kdp_geom.spine_text_allowed
+        panel_w = kdp_geom.panel_w_mm
+        panel_h = kdp_geom.panel_h_mm
+        hinge_mm = kdp_geom.hinge_mm
+        bleed = kdp_geom.bleed_mm
+        total_width_mm = kdp_geom.full_w_mm
+        total_height_mm = kdp_geom.full_h_mm
+        warnings.extend(dict(w) for w in kdp_geom.warnings)
+    else:
+        spine_mm = calculate_spine_mm(
+            page_count,
+            paper_gsm,
+            caliper_mm=caliper_mm,
+            cover_board_mm=cover_board_mm,
+            binding=eff_binding,
+        )
+        spine_text_enabled = spine_mm >= 6.0
+        trim_w, trim_h = PAPER_TRIM_MM.get(cfg.paper, PAPER_TRIM_MM["a5"])
+        panel_w = round(trim_w + spec["board_w_extra_mm"], 2)
+        panel_h = round(trim_h + spec["board_h_extra_mm"], 2)
+        hinge_mm = spec["hinge_mm"]
+        bleed = max(0.0, float(bleed_mm if bleed_mm is not None else spec["default_bleed_mm"]))
+        total_width_mm = round(2.0 * bleed + panel_w + spine_mm + panel_w, 2)
+        total_height_mm = round(2.0 * bleed + panel_h, 2)
+
     resolved_spine_dir = resolve_spine_orientation(cfg.title, eff_orientation)
-
-    trim_w, trim_h = PAPER_TRIM_MM.get(cfg.paper, PAPER_TRIM_MM["a5"])
-    panel_w = round(trim_w + spec["board_w_extra_mm"], 2)
-    panel_h = round(trim_h + spec["board_h_extra_mm"], 2)
-    hinge_mm = spec["hinge_mm"]
-    bleed = max(0.0, float(bleed_mm if bleed_mm is not None else spec["default_bleed_mm"]))
-
-    total_width_mm = round(2.0 * bleed + panel_w + spine_mm + panel_w, 2)
-    total_height_mm = round(2.0 * bleed + panel_h, 2)
 
     work_dir = cfg.build_dir / "_cover_wrap"
     work_dir.mkdir(parents=True, exist_ok=True)
     cfg.build_dir.mkdir(parents=True, exist_ok=True)
 
     pal = get_style_palette(cfg.cover_style, series=cfg.series)
-    warnings: list[dict[str, str]] = []
     effective_dpi: float | None = None
 
     # Front cover source: custom `cover` > `cover_artwork` two-stage > pure vector panel
@@ -386,9 +420,12 @@ def export_cover_wrap(
         panel_h=panel_h,
         pal=pal,
         orientation=eff_orientation,
+        allow_spine_text=spine_text_enabled,
     )
 
-    front_x = bleed + panel_w + spine_mm
+    kdp_hinge_offset = hinge_mm if kdp_geom is not None else 0.0
+    spine_x = bleed + panel_w + kdp_hinge_offset
+    front_x = spine_x + spine_mm + kdp_hinge_offset
     if custom_front_rel:
         front_panel_typst = f"""
 #place(top + left, dx: {front_x:.2f}mm, dy: 0mm)[
@@ -420,35 +457,51 @@ def export_cover_wrap(
     )
 
     back_pad_right = round(max(16.0, hinge_mm + 8.0), 2)
-    marks_typst = _build_trim_and_fold_marks_typst(
-        bleed_mm=bleed,
-        panel_w=panel_w,
-        panel_h=panel_h,
-        spine_mm=spine_mm,
-        hinge_mm=hinge_mm,
+    # KDP upload cover PDFs must NOT include crop/fold marks inside the bleed area
+    marks_typst = (
+        ""
+        if kdp_geom is not None
+        else _build_trim_and_fold_marks_typst(
+            bleed_mm=bleed,
+            panel_w=panel_w,
+            panel_h=panel_h,
+            spine_mm=spine_mm,
+            hinge_mm=hinge_mm,
+        )
     )
 
-    fonts_block = render_typst_fonts_module(cfg.effective_font_preset)
-    wrap_typ_path = work_dir / "wrap.typ"
-    wrap_typ_path.write_text(
-        f"""// Auto-generated by Inkpress (墨印) v0.5 Print Cover Wrap Engine
-{fonts_block}
-
-#set page(
-  width: {total_width_mm:.2f}mm,
-  height: {total_height_mm:.2f}mm,
-  margin: 0pt,
-  fill: rgb("{pal['bg']}"),
-  header: none,
-  footer: none,
-)
-#set text(lang: "zh", region: "cn", cjk-latin-spacing: auto)
-
-// === 1. Left Zone: Back Cover (with bleed-aware mirrored artwork if configured) ===
-{back_bg_typst}
-#place(top + left, dx: {bleed:.2f}mm, dy: {bleed:.2f}mm)[
-  #box(width: {panel_w:.2f}mm, height: {panel_h:.2f}mm, clip: true)[
-    #pad(left: 16mm, right: {back_pad_right:.2f}mm, top: 24mm, bottom: 16mm)[
+    if kdp_geom is not None:
+        # KDP requires a clean, solid-white 2.0" x 1.2" (50.8mm x 30.48mm) barcode clearance zone
+        # inset 0.25" (6.35mm) from the bottom trim and spine/back-board right edge.
+        bc_w_mm = round(kdp_geom.barcode_w_in * INCH_TO_MM, 2)
+        bc_h_mm = round(kdp_geom.barcode_h_in * INCH_TO_MM, 2)
+        bc_inset_mm = round(kdp_geom.barcode_inset_in * INCH_TO_MM, 2)
+        bc_dx = round(panel_w - bc_inset_mm - bc_w_mm, 2)
+        bc_dy = round(panel_h - bc_inset_mm - bc_h_mm, 2)
+        back_panel_inner = f"""    #pad(left: 14mm, right: 14mm, top: 20mm, bottom: {bc_inset_mm + bc_h_mm + 8.0:.2f}mm)[
+      #set par(first-line-indent: 0pt, justify: true, leading: 0.75em)
+      #rect(width: 18mm, height: 2pt, fill: rgb("{pal['accent']}"))
+      #v(6mm)
+      #text(font: serif-fonts, weight: "bold", size: 12.5pt, fill: rgb("{pal['ink']}"))[{title_esc}]
+      #v(4.5mm)
+      #text(font: serif-fonts, size: 9.2pt, fill: rgb("{pal['muted']}"))[{blurb_esc}]
+    ]
+    #place(top + left, dx: 14mm, dy: {bc_dy + 4.0:.2f}mm)[
+      #box(width: {max(30.0, bc_dx - 18.0):.2f}mm)[
+        #set par(leading: 0.65em, first-line-indent: 0pt)
+        #text(font: sans-fonts, size: 7.6pt, fill: rgb("{pal['muted']}"))[
+          {author_esc} \\
+          #if "{publisher_esc}" != "" [{publisher_esc} \\ ]
+          #if "{cfg.isbn}" != "" [ISBN {typst_escape(cfg.isbn)}]
+        ]
+      ]
+    ]
+    #place(top + left, dx: {bc_dx:.2f}mm, dy: {bc_dy:.2f}mm)[
+      // Clean KDP 2.0" x 1.2" barcode clearance zone (Amazon places barcode here)
+      #rect(width: {bc_w_mm:.2f}mm, height: {bc_h_mm:.2f}mm, fill: white, stroke: none)
+    ]"""
+    else:
+        back_panel_inner = f"""    #pad(left: 16mm, right: {back_pad_right:.2f}mm, top: 24mm, bottom: 16mm)[
       #set par(first-line-indent: 0pt, justify: true, leading: 0.8em)
       #rect(width: 18mm, height: 2pt, fill: rgb("{pal['accent']}"))
       #v(7mm)
@@ -491,12 +544,34 @@ def export_cover_wrap(
           ]
         ],
       )
-    ]
+    ]"""
+
+    fonts_block = render_typst_fonts_module(cfg.effective_font_preset)
+    wrap_typ_path = work_dir / "wrap.typ"
+    wrap_typ_path.write_text(
+        f"""// Auto-generated by Inkpress (墨印) v0.5 Print Cover Wrap Engine
+{fonts_block}
+
+#set page(
+  width: {total_width_mm:.2f}mm,
+  height: {total_height_mm:.2f}mm,
+  margin: 0pt,
+  fill: rgb("{pal['bg']}"),
+  header: none,
+  footer: none,
+)
+#set text(lang: "zh", region: "cn", cjk-latin-spacing: auto)
+
+// === 1. Left Zone: Back Cover (with bleed-aware mirrored artwork if configured) ===
+{back_bg_typst}
+#place(top + left, dx: {bleed:.2f}mm, dy: {bleed:.2f}mm)[
+  #box(width: {panel_w:.2f}mm, height: {panel_h:.2f}mm, clip: true)[
+{back_panel_inner}
   ]
 ]
 
 // === 2. Center Zone: Spine (full height including bleed/wrap) ===
-#place(top + left, dx: {bleed + panel_w:.2f}mm, dy: 0mm)[
+#place(top + left, dx: {spine_x:.2f}mm, dy: 0mm)[
   #box(
     width: {spine_mm:.2f}mm,
     height: {total_height_mm:.2f}mm,
@@ -541,18 +616,31 @@ def export_cover_wrap(
             f"实际 mediabox {actual_w_mm:.2f}×{actual_h_mm:.2f}mm（允许误差 ±0.3mm）"
         )
 
-    # Render a lightweight PNG preview for the 4-in-1 contact sheet
+    # Render PNG preview (150 DPI for KDP proof overlay, 120 DPI for standard contact sheet)
     preview_png = work_dir / "wrap-preview.png"
+    preview_ppi = "150" if kdp_geom is not None else "120"
     subprocess.run(
-        [typst_bin, "compile", *font_flags, "--format", "png", "--ppi", "120", str(wrap_typ_path), str(preview_png)],
+        [typst_bin, "compile", *font_flags, "--format", "png", "--ppi", preview_ppi, str(wrap_typ_path), str(preview_png)],
         capture_output=True,
         text=True,
     )
+
+    kdp_proof_png: Path | None = None
+    if kdp_geom is not None and preview_png.is_file():
+        kdp_proof_png = render_kdp_proof_overlay(
+            preview_png,
+            cfg.build_dir / "_cover" / "kdp-proof.png",
+            kdp_geom,
+        )
 
     cover_sha = compute_cover_sha256(cfg)
     result: dict[str, Any] = {
         "path": out_pdf,
         "preview_png": preview_png if preview_png.is_file() else None,
+        "kdp_proof_png": kdp_proof_png,
+        "profile": eff_profile,
+        "paper_type": eff_paper_type if kdp_geom is not None else None,
+        "kdp_geometry": kdp_geom,
         "pages": page_count,
         "binding": eff_binding,
         "spine_mm": spine_mm,
@@ -572,6 +660,8 @@ def export_cover_wrap(
     meta_sidecar = {
         "manuscript_sha256": book.manuscript_sha256,
         "cover_sha256": cover_sha,
+        "profile": eff_profile,
+        "paper_type": eff_paper_type if kdp_geom is not None else None,
         "pages": page_count,
         "paper_gsm": paper_gsm,
         "binding": eff_binding,
@@ -586,6 +676,7 @@ def export_cover_wrap(
         "spine_orientation": resolved_spine_dir,
         "cover_style": cfg.cover_style,
         "effective_dpi": effective_dpi,
+        "kdp_proof_png": str(kdp_proof_png.relative_to(cfg.root)) if kdp_proof_png else None,
         "warnings": warnings,
     }
     (work_dir / "wrap-meta.json").write_text(

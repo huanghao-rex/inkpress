@@ -15,6 +15,7 @@ VALID_FONT_PRESETS: tuple[str, ...] = (
 THEME_DEFAULT_PRESETS: dict[str, str] = {
     "editorial-a5": "editorial-classic",
     "clean-sans": "modern-tech",
+    "kdp-nonfiction": "editorial-classic",
 }
 
 # Typst ships with these open-source fallback families (all OFL/GUST/Bitstream Vera).

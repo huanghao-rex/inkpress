@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import re
 from dataclasses import dataclass
 from pathlib import Path
@@ -11,6 +12,7 @@ from PIL import Image
 
 from inkpress.assembler import AssembledBook, CJK_CHAR_RE, WORD_RE
 from inkpress.checks import PreflightReport
+from inkpress.kdp import evaluate_kdp_listing, validate_kdp_spec
 
 PLACEHOLDERS = [
     "[VERIFICATION GAP]",
@@ -417,6 +419,89 @@ def run_preflight_checks(book: AssembledBook, report: PreflightReport) -> None:
         _check_structure(book, report)
 
     _check_cover(book, report)
+
+    if book.config.profile == "kdp":
+        _check_kdp_preflight(book, report)
+
+
+def _check_kdp_preflight(book: AssembledBook, report: PreflightReport) -> None:
+    """Run KDP pre-build checks: spec matrix, workbench handoff gate, and listing metadata."""
+    cfg = book.config
+    paper_type = str(cfg.kdp.get("paper_type", "bw_white")).strip().lower() or "bw_white"
+    try:
+        warns = validate_kdp_spec(binding=cfg.binding, trim=cfg.paper, paper_type=paper_type)
+        for w in warns:
+            report.add("WARN", w["code"], w["message"], "book.yaml")
+        report.add(
+            "PASS",
+            "KDP-SPEC-OK",
+            f"KDP 印刷规格矩阵校验通过（{cfg.binding} / {cfg.paper} / {paper_type}）",
+            "book.yaml",
+        )
+    except ValueError as exc:
+        report.add("ERROR", "KDP-SPEC-INVALID", str(exc), "book.yaml")
+
+    if cfg.pdf_cover:
+        report.add(
+            "WARN",
+            "KDP-PDF-COVER-DISABLED",
+            "KDP 严禁内文 PDF 包含封面页，已自动强制关闭内文 pdf_cover（封面仅用于 EPUB 与通封）",
+            "book.yaml",
+        )
+
+    # Check kdp-handoff.json from kdp-voice-workbench if present
+    handoff_path = cfg.root / "kdp-handoff.json"
+    if handoff_path.is_file():
+        try:
+            handoff = json.loads(handoff_path.read_text(encoding="utf-8"))
+        except Exception as exc:
+            report.add("ERROR", "KDP-HANDOFF-INVALID", f"kdp-handoff.json 解析失败：{exc}", "kdp-handoff.json")
+        else:
+            has_demo = bool(handoff.get("hasDemo"))
+            missing_drafts = int(handoff.get("missingDraftCount") or 0)
+            unconfirmed = int(handoff.get("unconfirmedCount") or 0)
+            stale = int(handoff.get("staleCount") or 0)
+            if has_demo:
+                report.add(
+                    "ERROR",
+                    "KDP-HANDOFF-DEMO",
+                    "交接包包含演示数据（is_demo=1），严禁编译为 KDP 出版成品",
+                    "kdp-handoff.json",
+                )
+            if missing_drafts > 0:
+                report.add(
+                    "ERROR",
+                    "KDP-HANDOFF-MISSING-DRAFT",
+                    f"交接包存在 {missing_drafts} 个缺少英文稿的小节，阻断 KDP 构建",
+                    "kdp-handoff.json",
+                )
+            if unconfirmed > 0 or stale > 0:
+                level = "ERROR" if cfg.checks.strict else "WARN"
+                report.add(
+                    level,
+                    "KDP-HANDOFF-UNVERIFIED",
+                    f"交接包存在未闭环段落（未确认原意 {unconfirmed} 处，过期英文稿 {stale} 处）",
+                    "kdp-handoff.json",
+                )
+            if not has_demo and missing_drafts == 0 and unconfirmed == 0 and stale == 0:
+                report.add(
+                    "PASS",
+                    "KDP-HANDOFF-OK",
+                    "工作台交接包（kdp-handoff.json）来源与复核状态校验通过",
+                    "kdp-handoff.json",
+                )
+
+    # Listing & metadata preflight
+    raw_kw = cfg.kdp.get("keywords")
+    kw_list = [str(x) for x in raw_kw] if isinstance(raw_kw, list) else None
+    desc = str(cfg.kdp.get("description") or cfg.description or "")
+    for item in evaluate_kdp_listing(
+        title=cfg.title,
+        subtitle=cfg.subtitle,
+        keywords=kw_list,
+        description=desc,
+    ):
+        report.add(item["level"], item["code"], item["message"], "book.yaml")
 
 
 def _check_evidence(book: AssembledBook, report: PreflightReport) -> None:

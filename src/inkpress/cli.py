@@ -14,11 +14,18 @@ import yaml
 from inkpress import __version__
 from inkpress.assembler import assemble_book
 from inkpress.checks import PreflightReport
-from inkpress.checks.postflight import check_epub_validity, check_pdf_preflight
+from inkpress.checks.postflight import (
+    check_epub_validity,
+    check_kdp_cover_wrap_qa,
+    check_kdp_epub_qa,
+    check_kdp_pdf_qa,
+    check_pdf_preflight,
+)
 from inkpress.checks.preflight import run_preflight_checks
 from inkpress.config import (
     VALID_BINDINGS,
     VALID_COVER_STYLES,
+    VALID_PROFILES,
     VALID_SPINE_ORIENTATIONS,
     load_book_config,
 )
@@ -28,6 +35,7 @@ from inkpress.exporters.pdf_typst import export_pdf
 from inkpress.exporters.web_export import export_web
 from inkpress.font_presets import VALID_FONT_PRESETS, get_allowed_pdf_basefont_prefixes
 from inkpress.fonts import inspect_fonts_status, sync_fonts
+from inkpress.kdp import VALID_KDP_PAPER_TYPES
 from inkpress.plugins import BUILTIN_PLUGINS, RESERVED_PLUGINS
 from inkpress.status import inspect_book_status, render_status_table
 from inkpress.sync import sync_huanghao_site
@@ -161,6 +169,8 @@ def cmd_fonts(args: argparse.Namespace) -> int:
 def cmd_check(args: argparse.Namespace) -> int:
     book_dir = Path(args.dir).resolve()
     cfg = load_book_config(book_dir)
+    if getattr(args, "profile", None):
+        cfg.profile = args.profile.lower()
     book = assemble_book(cfg)
     report = PreflightReport(
         book_title=cfg.title,
@@ -180,8 +190,12 @@ def cmd_check(args: argparse.Namespace) -> int:
 def cmd_build(args: argparse.Namespace) -> int:
     book_dir = Path(args.dir).resolve()
     cfg = load_book_config(book_dir)
+    if getattr(args, "profile", None):
+        cfg.profile = args.profile.lower()
     if args.theme:
         cfg.theme = args.theme
+    elif cfg.profile == "kdp" and cfg.theme == "editorial-a5":
+        cfg.theme = "kdp-nonfiction"
     if getattr(args, "font_preset", None):
         cfg.font_preset = args.font_preset.lower()
     if args.paper:
@@ -221,19 +235,41 @@ def cmd_build(args: argparse.Namespace) -> int:
             )
             if pdf_meta:
                 report.artifacts["pdf_pages"] = pdf_meta["pages"]
+        if cfg.profile == "kdp":
+            kdp_paper_type = str(cfg.kdp.get("paper_type", "bw_white")).strip().lower() or "bw_white"
+            kdp_bleed = bool(cfg.kdp.get("bleed", False))
+            raw_price = cfg.kdp.get("list_price_usd")
+            list_price = float(raw_price) if raw_price is not None else None
+            check_kdp_pdf_qa(
+                pdf_path,
+                report,
+                trim=cfg.paper,
+                binding=cfg.binding,
+                paper_type=kdp_paper_type,
+                bleed=kdp_bleed,
+                list_price_usd=list_price,
+            )
 
     if "cover-wrap" in cfg.targets:
-        wrap_meta = export_cover_wrap(book)
+        wrap_meta = export_cover_wrap(book, profile=cfg.profile)
         report.artifacts["cover_wrap"] = str(wrap_meta["path"].relative_to(cfg.root))
         report.artifacts["cover_wrap_spine_mm"] = wrap_meta["spine_mm"]
+        if wrap_meta.get("kdp_proof_png"):
+            report.artifacts["kdp_proof_png"] = str(wrap_meta["kdp_proof_png"].relative_to(cfg.root))
         for w in wrap_meta.get("warnings") or []:
             report.add("WARN", w["code"], w["message"], report.artifacts["cover_wrap"])
+        if cfg.profile == "kdp":
+            check_kdp_cover_wrap_qa(wrap_meta, report)
 
     if "epub" in cfg.targets:
         epub_path = export_epub(book)
         report.artifacts["epub"] = str(epub_path.relative_to(cfg.root))
         if cfg.checks.epubcheck:
             check_epub_validity(epub_path, report)
+        if cfg.profile == "kdp":
+            epub_fee = check_kdp_epub_qa(epub_path, report)
+            if epub_fee:
+                report.artifacts["epub_delivery_fee_usd"] = epub_fee["delivery_fee_usd"]
 
     if "web" in cfg.targets:
         web_out = export_web(book)
@@ -270,6 +306,8 @@ def cmd_build(args: argparse.Namespace) -> int:
 def cmd_cover_wrap(args: argparse.Namespace) -> int:
     book_dir = Path(args.dir).resolve()
     cfg = load_book_config(book_dir)
+    if getattr(args, "profile", None):
+        cfg.profile = args.profile.lower()
     if args.cover_style:
         cfg.cover_style = args.cover_style.lower()
     if args.binding:
@@ -286,17 +324,22 @@ def cmd_cover_wrap(args: argparse.Namespace) -> int:
         back_blurb=args.back_blurb,
         binding=cfg.binding,
         spine_orientation=cfg.spine_orientation,
+        profile=cfg.profile,
+        paper_type=getattr(args, "paper_type", None),
     )
     spine_note = (
         f"已排书脊竖字({meta['spine_orientation']})"
         if meta["spine_text_enabled"]
-        else "书脊 < 6mm，已自动隐藏书脊文字"
+        else ("KDP <79 页，已按规定禁用书脊文字" if meta.get("profile") == "kdp" else "书脊 < 6mm，已自动隐藏书脊文字")
     )
+    paper_desc = meta.get("paper_type") or f"{args.paper_gsm}g"
     print(f"印刷通封已生成：{meta['path']}")
+    if meta.get("kdp_proof_png"):
+        print(f"KDP 5 层叠加 Proof 图：{meta['kdp_proof_png']}")
     print(
-        f"规格：{cfg.paper.upper()} · {meta['binding']} · 内文 {meta['pages']} 页 ({args.paper_gsm}g) · "
+        f"规格：{cfg.paper.upper()} · {meta['binding']} · 内文 {meta['pages']} 页 ({paper_desc}) · "
         f"书脊 {meta['spine_mm']:.2f}mm（{spine_note}）· "
-        f"展平实测 {meta['actual_width_mm']:.2f} × {meta['actual_height_mm']:.2f}mm（含 {meta['bleed_mm']:.1f}mm 出血/包边）"
+        f"展平实测 {meta['actual_width_mm']:.2f} × {meta['actual_height_mm']:.2f}mm（含 {meta['bleed_mm']:.2f}mm 出血/包边）"
     )
     for w in meta.get("warnings") or []:
         print(f"  [WARN:{w['code']}] {w['message']}")
@@ -581,11 +624,13 @@ def main(argv: list[str] | None = None) -> int:
 
     p_chk = sub.add_parser("check", help="仅运行出版前文稿、链接、证据、术语、结构与封面门禁")
     p_chk.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_chk.add_argument("--profile", choices=list(VALID_PROFILES), default=None, help="出版配置档（default / kdp）")
     p_chk.set_defaults(func=cmd_check)
 
     p_bld = sub.add_parser("build", help="一键输出 PDF / EPUB 3 / Web / Audio / Cover Wrap 与出版前体检报告")
     p_bld.add_argument("dir", nargs="?", default=".", help="书稿目录")
-    p_bld.add_argument("--theme", help="覆盖装帧主题（如 editorial-a5, clean-sans）")
+    p_bld.add_argument("--profile", choices=list(VALID_PROFILES), default=None, help="出版配置档（default / kdp）")
+    p_bld.add_argument("--theme", help="覆盖装帧主题（如 editorial-a5, clean-sans, kdp-nonfiction）")
     p_bld.add_argument(
         "--font-preset",
         choices=list(VALID_FONT_PRESETS),
@@ -603,6 +648,8 @@ def main(argv: list[str] | None = None) -> int:
 
     p_wrap = sub.add_parser("cover-wrap", help="生成带精确书脊与出血裁切/折痕线的印刷通封 PDF")
     p_wrap.add_argument("dir", nargs="?", default=".", help="书稿目录")
+    p_wrap.add_argument("--profile", choices=list(VALID_PROFILES), default=None, help="出版配置档（default / kdp）")
+    p_wrap.add_argument("--paper-type", choices=list(VALID_KDP_PAPER_TYPES), default=None, help="KDP 纸张类型（bw_white / bw_cream / color_standard / color_premium）")
     p_wrap.add_argument("--paper-gsm", type=int, default=80, help="内文纸张克重（70/80/100/120，默认 80）")
     p_wrap.add_argument("--bleed-mm", type=float, default=None, help="四边出血/包边毫米数（平装默认 3.0，精装默认 15.0）")
     p_wrap.add_argument("--pages", type=int, default=None, help="手动指定内文总页数（默认自动读取已编译 PDF 页数）")

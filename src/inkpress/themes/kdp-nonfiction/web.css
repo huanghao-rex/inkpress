@@ -1,0 +1,14 @@
+/* Inkpress (墨印) — kdp-nonfiction standalone web reader stylesheet (MIT License) */
+:root {
+  --bg: #ffffff;
+  --fg: #111111;
+  --muted: #555555;
+  --accent: #111111;
+  --border: #d4d4d4;
+}
+body {
+  font-family: "Source Serif 4", Georgia, serif;
+  line-height: 1.7;
+  color: var(--fg);
+  background: var(--bg);
+}

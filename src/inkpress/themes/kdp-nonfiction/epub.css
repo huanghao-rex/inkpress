@@ -1,0 +1,103 @@
+/* Inkpress (墨印) — kdp-nonfiction EPUB 3 stylesheet (MIT License)
+ * American English commercial Kindle / EPUB 3 typography.
+ * No hardcoded background/text colors so Kindle light/sepia/dark modes work cleanly.
+ */
+
+html {
+  font-size: 100%;
+}
+
+body {
+  font-family: Georgia, "Source Serif 4", serif;
+  line-height: 1.55;
+  margin: 0 4%;
+  text-align: left;
+}
+
+h1 {
+  font-size: 1.55em;
+  font-weight: 700;
+  line-height: 1.25;
+  margin: 2em 0 0.9em 0;
+  padding-top: 0.45em;
+  border-top: 1.5pt solid currentColor;
+  page-break-before: always;
+}
+
+h2 {
+  font-size: 1.22em;
+  font-weight: 700;
+  line-height: 1.3;
+  margin: 1.6em 0 0.6em 0;
+}
+
+h3 {
+  font-size: 1.05em;
+  font-weight: 600;
+  margin: 1.2em 0 0.4em 0;
+}
+
+p {
+  margin: 0 0 0.7em 0;
+  text-indent: 1.5em;
+}
+
+h1 + p, h2 + p, h3 + p, blockquote p {
+  text-indent: 0;
+}
+
+blockquote {
+  margin: 1em 0;
+  padding: 0.35em 0.9em;
+  border-left: 2pt solid currentColor;
+  font-style: italic;
+}
+
+ul, ol {
+  margin: 0.6em 0 0.8em 1.4em;
+  padding: 0;
+}
+
+li {
+  margin: 0.3em 0;
+}
+
+table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 1em 0;
+  font-size: 0.9em;
+}
+
+th, td {
+  padding: 0.4em 0.5em;
+  border-top: 1pt solid currentColor;
+  border-bottom: 1pt solid currentColor;
+  text-align: left;
+  vertical-align: top;
+}
+
+code {
+  font-family: "JetBrains Mono", monospace;
+  font-size: 0.88em;
+}
+
+pre {
+  padding: 0.7em;
+  overflow-x: auto;
+  border: 1pt solid currentColor;
+  font-size: 0.85em;
+  line-height: 1.45;
+}
+
+hr {
+  border: 0;
+  border-top: 1pt solid currentColor;
+  margin: 1.5em auto;
+  width: 36%;
+}
+
+img {
+  max-width: 100%;
+  height: auto;
+}
